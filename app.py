@@ -1,4 +1,5 @@
 import base64
+import difflib
 import html
 import io
 import os
@@ -46,6 +47,18 @@ CARRERAS_OFICIALES = [
     "Ingeniería Comercial",
     "Ingeniería en Información y Control de Gestión",
 ]
+
+# Cada Jefatura de Carrera ve únicamente a los estudiantes de su carrera.
+# Para agregar otro usuario, basta con sumar su correo a este diccionario.
+CARRERA_POR_CORREO = {
+    "jc.iicg.cqbo@ucn.cl": "Ingeniería en Información y Control de Gestión",
+    "jc.ico.cqbo@ucn.cl": "Ingeniería Comercial",
+}
+
+def carrera_del_usuario(user: dict):
+    """Carrera asignada al usuario según su correo (None = sin restricción)."""
+    correo = str((user or {}).get("email", "")).strip().lower()
+    return CARRERA_POR_CORREO.get(correo)
 
 ESTADOS_OFICIALES = ["En proceso", "Aceptado", "Rechazado"]
 
@@ -1031,9 +1044,18 @@ def verificar_duplicado_o_cruce(
     return None
 
 def parsear_fecha_flexible(valor):
-    if pd.isna(valor) or str(valor).strip() == "":
+    if valor is None or pd.isna(valor):
         return None
+    # Excel entrega las fechas como Timestamp/datetime: se convierten directo
+    if isinstance(valor, datetime):
+        return valor.date()
+    if isinstance(valor, date):
+        return valor
     texto = str(valor).strip()
+    if texto == "":
+        return None
+    # Quita la hora si viene como texto ("2026-03-09 00:00:00" o "2026-03-09T00:00:00")
+    texto = re.split(r"[ T]", texto)[0]
     for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%Y/%m/%d"):
         try:
             return datetime.strptime(texto, fmt).date()
@@ -1294,6 +1316,7 @@ defaults = {
     "rep_filtros": {"periodo": periodo_vigente_actual(), "carrera": "Todas", "estado": "Aceptado"},
     "filtro_consulta_rut": "",
     "filtro_consulta_estado": "Todos",
+    "filtro_revision_estado": "En proceso",
     "reg_rut_input": "",
     "reg_nombre_est": "",
     "reg_carrera_sel": CARRERAS_OFICIALES[0],
@@ -1642,15 +1665,35 @@ def render_portal_docente():
 
     st.markdown('<div class="ucn-section-title" style="margin-top:8px;">Tus cursos en este período</div>', unsafe_allow_html=True)
 
-    botones_def = [("TODOS", f"📚 Todos mis cursos ({len(df_mis_acc)})")] + [(c["key"], c["label"]) for c in cursos_info]
-    for start in range(0, len(botones_def), 4):
-        fila = botones_def[start : start + 4]
-        cols = st.columns(len(fila), gap="small")
-        for idx_c, (ckey, clabel) in enumerate(fila):
-            activo = st.session_state.doc_curso_activo == ckey
-            if cols[idx_c].button(clabel, type="primary" if activo else "secondary", use_container_width=True, key=f"doc_pill_{per_sel}_{ckey}"):
-                st.session_state.doc_curso_activo = ckey
-                st.rerun()
+    etiquetas_cursos = {c["key"]: c["label"] for c in cursos_info}
+    opciones_lista = [""] + [c["key"] for c in cursos_info]
+    activo_actual = st.session_state.doc_curso_activo
+
+    col_todos, col_lista = st.columns([1, 1], gap="small", vertical_alignment="center")
+    with col_todos:
+        if st.button(
+            f"📚 Todos mis cursos ({len(df_mis_acc)})",
+            type="primary" if activo_actual == "TODOS" else "secondary",
+            use_container_width=True,
+            key=f"doc_pill_{per_sel}_TODOS",
+        ):
+            st.session_state.doc_curso_activo = "TODOS"
+            st.rerun()
+    with col_lista:
+        idx_lista = opciones_lista.index(activo_actual) if activo_actual in opciones_lista else 0
+        sel_curso = st.selectbox(
+            "Mis asignaturas",
+            opciones_lista,
+            index=idx_lista,
+            format_func=lambda k: "Seleccionar asignatura…" if k == "" else etiquetas_cursos[k],
+            label_visibility="collapsed",
+        )
+        if sel_curso != "" and sel_curso != activo_actual:
+            st.session_state.doc_curso_activo = sel_curso
+            st.rerun()
+        elif sel_curso == "" and activo_actual != "TODOS":
+            st.session_state.doc_curso_activo = "TODOS"
+            st.rerun()
 
     st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
@@ -2408,12 +2451,12 @@ def render_consultar_revisar():
                 placeholder="Ej.: 12.345.678-5",
             )
         with f2:
-            idx_e = lista_estados.index(st.session_state.filtro_consulta_estado) if st.session_state.filtro_consulta_estado in lista_estados else 0
+            idx_e = lista_estados.index(st.session_state.filtro_revision_estado) if st.session_state.filtro_revision_estado in lista_estados else 0
             est_q = st.selectbox("Estado actual", lista_estados, index=idx_e)
 
         if st.button("Buscar", type="primary", use_container_width=True):
             st.session_state.filtro_consulta_rut = rut_q
-            st.session_state.filtro_consulta_estado = est_q
+            st.session_state.filtro_revision_estado = est_q
             st.rerun()
 
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
@@ -2441,7 +2484,7 @@ def render_consultar_revisar():
                 )
                 if st.button("Limpiar filtros", type="secondary"):
                     st.session_state.filtro_consulta_rut = ""
-                    st.session_state.filtro_consulta_estado = "Todos"
+                    st.session_state.filtro_revision_estado = "Todos"
                     st.rerun()
             return
 
@@ -2692,17 +2735,30 @@ def render_cargar_planilla():
             par_res = "A"
 
         a_low = raw.lower()
+        a_norm = norm_asig(raw)
         candidatos = [a for a in asignaturas if a.get("carrera") == carrera_est] + asignaturas
         for a in candidatos:
             if a["codigo_asignatura"].strip().lower() == a_low or a["nombre_asignatura"].strip().lower() == a_low:
                 return a, par_res
+        for a in candidatos:
+            if norm_asig(a["nombre_asignatura"]) == a_norm or norm_asig(a["codigo_asignatura"]) == a_norm:
+                return a, par_res
         return None, par_res
+
+    def norm_asig(txt: str) -> str:
+        t = unicodedata.normalize("NFKD", str(txt or "")).encode("ascii", "ignore").decode("ascii")
+        return re.sub(r"\s+", " ", t).strip().lower()
+
+    def sugerir_asignatura(txt: str) -> str:
+        nombres = {norm_asig(a["nombre_asignatura"]): a["nombre_asignatura"] for a in asignaturas}
+        cercanos = difflib.get_close_matches(norm_asig(txt), list(nombres.keys()), n=1, cutoff=0.6)
+        return f" (¿quisiste decir '{nombres[cercanos[0]]}'?)" if cercanos else " (no existe en dim_asignatura)"
 
     def mapear_estado(texto_val):
         if pd.isna(texto_val) or str(texto_val).strip() == "":
             return "En proceso"
         t = str(texto_val).strip().lower()
-        if t in ("aprobado", "aceptado", "si", "sí"):
+        if t in ("aprobado", "aceptado", "validado", "validada", "si", "sí"):
             return "Aceptado"
         if t in ("rechazado", "no"):
             return "Rechazado"
@@ -2735,7 +2791,7 @@ def render_cargar_planilla():
         carrera_est = est_obj["nombre_carrera"] if est_obj else ""
         asig_obj, par_final = buscar_asignatura_y_paralelo(asig_raw, carrera_est, par_raw)
         if asig_obj is None:
-            errores_fila.append(f"Asignatura '{asig_raw}' inexistente")
+            errores_fila.append(f"Asignatura '{asig_raw}' inexistente" + sugerir_asignatura(asig_raw))
 
         f_entrega = parsear_fecha_flexible(row["Fecha Entrega"])
         f_ini = parsear_fecha_flexible(row["Fecha inicio"])
@@ -2770,7 +2826,7 @@ def render_cargar_planilla():
 
         val_txt = "Válida" if not errores_fila else "Error: " + "; ".join(errores_fila)
         vista_previa.append(
-            (fila_excel, rut_vis or rut_raw, nom_raw, asig_raw, par_final, doc_raw or "—", row["Fecha inicio"], row["Fecha Termino"], val_txt)
+            (fila_excel, rut_vis or rut_raw, nom_raw, asig_raw, par_final, doc_raw or "—", f_ini.strftime("%d/%m/%Y") if f_ini else row["Fecha inicio"], f_ter.strftime("%d/%m/%Y") if f_ter else row["Fecha Termino"], val_txt)
         )
         if not errores_fila:
             filas_validas.append(
@@ -2900,28 +2956,29 @@ def render_generar_reporte():
 
     render_topbar("Volver")
 
-    carreras_opc = ["Todas"] + CARRERAS_OFICIALES
+    carrera_usuario = carrera_del_usuario(st.session_state.usuario)
+    subtitulo_rep = (
+        f"Inasistencias justificadas · {carrera_usuario}"
+        if carrera_usuario
+        else "Inasistencias justificadas del período seleccionado."
+    )
     filtros_guardados = st.session_state.rep_filtros
     idx_per = periodos_opc.index(filtros_guardados["periodo"]) if filtros_guardados["periodo"] in periodos_opc else 0
-    idx_car = carreras_opc.index(filtros_guardados.get("carrera", "Todas")) if filtros_guardados.get("carrera", "Todas") in carreras_opc else 0
     idx_est = ESTADOS_OFICIALES.index(filtros_guardados["estado"]) if filtros_guardados["estado"] in ESTADOS_OFICIALES else 1
 
     if not st.session_state.reporte_listo:
-        render_banner("Generar reporte", "Inasistencias justificadas del período seleccionado.")
+        render_banner("Generar reporte", subtitulo_rep)
         render_eciem_nav_pills(total_sol, en_proc)
-        c1, c2, c3 = st.columns(3, gap="medium")
+        c1, c2, _ = st.columns(3, gap="medium")
         with c1:
             periodo_sel = st.selectbox("Período académico", periodos_opc, index=idx_per)
         with c2:
-            carrera_sel = st.selectbox("Carrera", carreras_opc, index=idx_car)
-        with c3:
             estado_sel = st.selectbox("Estado actual", ESTADOS_OFICIALES, index=idx_est)
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
     else:
         periodo_sel = filtros_guardados["periodo"]
-        carrera_sel = filtros_guardados.get("carrera", "Todas")
         estado_sel = filtros_guardados["estado"]
-        render_banner("Reporte listo", "Inasistencias justificadas del período seleccionado.")
+        render_banner("Reporte listo", subtitulo_rep)
         render_eciem_nav_pills(total_sol, en_proc)
         st.markdown(
             f'<div class="ucn-strip-ok">📊 inasistencias_{esc(periodo_sel)}.xlsx · Listo para descargar</div>',
@@ -2933,8 +2990,8 @@ def render_generar_reporte():
         return
 
     df_rep = df[(df["periodo"] == periodo_sel) & (df["estado"] == estado_sel)].copy()
-    if carrera_sel != "Todas":
-        df_rep = df_rep[df_rep["carrera_asignatura"] == carrera_sel]
+    if carrera_usuario:
+        df_rep = df_rep[df_rep["nombre_carrera"].str.strip().str.lower() == carrera_usuario.strip().lower()]
 
     if df_rep.empty:
         st.markdown('<div class="ucn-strip-warn">No existen registros para los filtros seleccionados.</div>', unsafe_allow_html=True)
@@ -2989,7 +3046,7 @@ def render_generar_reporte():
             "Solicitud": df_rep["numero_solicitud"],
             "Estudiante": df_rep["nombre_estudiante"],
             "RUT": df_rep["rut_estudiante"],
-            "Carrera": df_rep["carrera_asignatura"],
+            "Carrera": df_rep["nombre_carrera"],
             "Asignatura": df_rep["nombre_asignatura"],
             "Paralelo": df_rep["paralelo"],
             "Desde": df_rep["fecha_inicio_ausencia"].apply(lambda d: d.strftime("%d/%m/%Y")),
@@ -3002,7 +3059,7 @@ def render_generar_reporte():
     xlsx_bytes = generar_excel_institucional(
         df_export,
         f"REPORTE DE INASISTENCIAS · ECIEM UCN (PERÍODO {periodo_sel})",
-        f"Carrera: {carrera_sel}   |   Estado: {estado_sel}   |   Generado el {date.today().strftime('%d/%m/%Y')}",
+        f"Carrera: {carrera_usuario or 'Todas'}   |   Estado: {estado_sel}   |   Generado el {date.today().strftime('%d/%m/%Y')}",
     )
     csv_bytes = df_export.to_csv(index=False, sep=";").encode("utf-8-sig")
 
@@ -3011,7 +3068,6 @@ def render_generar_reporte():
         if b1.button("Preparar reporte", type="primary", use_container_width=True):
             st.session_state.rep_filtros = {
                 "periodo": periodo_sel,
-                "carrera": carrera_sel,
                 "estado": estado_sel,
             }
             st.session_state.reporte_listo = True

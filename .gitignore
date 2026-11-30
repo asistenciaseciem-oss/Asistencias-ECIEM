@@ -1,0 +1,10 @@
+# Claves de Supabase (st.secrets)
+.streamlit/secrets.toml
+
+# Python
+__pycache__/
+*.pyc
+
+# Entorno virtual (streamlit, pandas, openpyxl, supabase)
+venv/
+.venv/
