@@ -4161,7 +4161,7 @@ def render_gestion_docentes():
         with st.expander(f"{d['nombre_docente']} · {d['email']} · {len(mis_ofertas)} asignatura(s)", expanded=False):
             c_info, c_accion = st.columns([2, 1], gap="medium")
             with c_info:
-                st.markdown(f"**Asignaturas actuales ({periodo_opc[0] if periodos_opc else ''}):**")
+                st.markdown(f"**Asignaturas actuales ({periodos_opc[0] if periodos_opc else ''}):**")
                 if mis_ofertas:
                     for o in mis_ofertas:
                         a_nombre = next((a.get("nombre_asignatura", "?") for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), "?")
