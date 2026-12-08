@@ -4124,84 +4124,91 @@ def render_gestion_docentes():
     render_banner("Crear cuenta de docente", "Asigna credenciales de acceso y vincula al profesor con sus asignaturas.")
     render_eciem_nav_pills(total_sol, en_proc)
 
-    # ---- LISTADO DE DOCENTES EXISTENTES ----
+    # ---- LISTADO Y SELECCIÓN DE DOCENTE ----
+    st.markdown('<div class="ucn-section-title">Docentes registrados</div>', unsafe_allow_html=True)
     if docentes:
-        st.markdown('<div class="ucn-section-title">Docentes registrados</div>', unsafe_allow_html=True)
-        filas_doc = []
-        for d in sorted(docentes, key=lambda x: x["nombre_docente"]):
-            mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(d["id_docente"])]
-            n_asig = len(mis_ofertas)
-            filas_doc.append(
-                f"<tr>"
-                f"<td><strong>{esc(d['nombre_docente'])}</strong></td>"
-                f"<td>{esc(d['email'])}</td>"
-                f"<td>{n_asig} asignatura(s)</td>"
-                f"<td>{'✓ Activo' if d.get('activo') else '✗ Inactivo'}</td>"
-                f"</tr>"
-            )
-        st.markdown(
-            f"""
-            <div class="ucn-table-wrap">
-                <table class="ucn-table">
-                    <thead>
-                        <tr><th>Nombre</th><th>Correo</th><th>Asignaturas</th><th>Estado</th></tr>
-                    </thead>
-                    <tbody>{''.join(filas_doc)}</tbody>
-                </table>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        opciones_doc = {int(d["id_docente"]): f"{d['nombre_docente']} · {d['email']} ({'Activo' if d.get('activo') else 'Inactivo'})" for d in docentes}
+        doc_sel_id = st.selectbox(
+            "Seleccionar docente",
+            options=list(opciones_doc.keys()),
+            format_func=lambda x: opciones_doc[x],
+            key="gd_doc_sel",
         )
-        st.markdown("<div style='height:16px;'></div>", unsafe_allow_html=True)
+        doc_sel = next((d for d in docentes if int(d["id_docente"]) == int(doc_sel_id)), None)
+        mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(doc_sel_id)] if doc_sel else []
+        n_asig = len(mis_ofertas)
+        st.markdown(
+            f"**{esc(doc_sel['nombre_docente'])}** · {esc(doc_sel['email'])} · "
+            f"{n_asig} asignatura(s) · {'✓ Activo' if doc_sel.get('activo') else '✗ Inactivo'}"
+        )
+        st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
 
-    # ---- EDITAR / ELIMINAR ASIGNATURAS POR DOCENTE ----
-    st.markdown('<div class="ucn-section-title">Editar cuenta y asignar asignaturas</div>', unsafe_allow_html=True)
-    for d in sorted(docentes, key=lambda x: x["nombre_docente"]):
-        mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(d["id_docente"])]
-        with st.expander(f"{d['nombre_docente']} · {d['email']} · {len(mis_ofertas)} asignatura(s)", expanded=False):
-            c_info, c_accion = st.columns([2, 1], gap="medium")
-            with c_info:
-                st.markdown(f"**Asignaturas actuales ({periodos_opc[0] if periodos_opc else ''}):**")
-                if mis_ofertas:
-                    for o in mis_ofertas:
-                        a_nombre = next((a.get("nombre_asignatura", "?") for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), "?")
-                        a_codigo = next((a.get("codigo_asignatura", "") for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), "")
-                        col_a, col_b = st.columns([4, 1], gap="small")
-                        col_a.markdown(f"• {a_nombre} ({a_codigo}) · Par. {o.get('paralelo', 'A')}")
-                        if col_b.button("Eliminar", key=f"del_asig_{o['id_oferta']}", type="secondary"):
-                            try:
-                                supabase.table("oferta_docente").delete().eq("id_oferta", int(o["id_oferta"])).execute()
-                                st.session_state["msg_ok"] = f"Asignatura eliminada de {d['nombre_docente']}."
-                                st.rerun()
-                            except Exception as exc:
-                                st.session_state["msg_err"] = f"No se pudo eliminar ({type(exc).__name__})."
-                                st.rerun()
-                else:
-                    st.caption("Sin asignaturas asociadas.")
-            with c_accion:
-                if st.button("Editar cuenta", key=f"edit_doc_{d['id_docente']}", type="secondary"):
-                    st.session_state["edit_doc_id"] = int(d["id_docente"])
-                    st.session_state["edit_doc_nombre"] = d["nombre_docente"]
-                    st.session_state["edit_doc_email"] = d["email"]
-                    st.session_state["edit_doc_activo"] = bool(d.get("activo", True))
+        # ---- ACCIONES SOBRE EL DOCENTE SELECCIONADO ----
+        st.markdown('<div class="ucn-section-title">Acciones sobre el docente</div>', unsafe_allow_html=True)
+        ca1, ca2, ca3 = st.columns([1.6, 1.6, 1.6], gap="small")
+        with ca1:
+            if st.button("Editar cuenta", key=f"edit_doc_{doc_sel_id}", type="secondary"):
+                st.session_state["edit_doc_id"] = int(doc_sel["id_docente"])
+                st.session_state["edit_doc_nombre"] = doc_sel["nombre_docente"]
+                st.session_state["edit_doc_email"] = doc_sel["email"]
+                st.session_state["edit_doc_activo"] = bool(doc_sel.get("activo", True))
+                st.rerun()
+        with ca2:
+            estado_txt = "Activar" if not bool(doc_sel.get("activo", True)) else "Desactivar"
+            if st.button(f"{estado_txt} cuenta", key=f"toggle_doc_{doc_sel_id}", type="secondary"):
+                nuevo_estado = not bool(doc_sel.get("activo", True))
+                try:
+                    # Si se desactiva, eliminar también las ofertas (ramos) asociadas
+                    if not nuevo_estado:
+                        for o in mis_ofertas:
+                            supabase.table("oferta_docente").delete().eq("id_oferta", int(o["id_oferta"])).execute()
+                    supabase.table("dim_docente").update({"activo": nuevo_estado}).eq("id_docente", int(doc_sel_id)).execute()
+                    st.session_state["msg_ok"] = f"Cuenta {'activada' if nuevo_estado else 'desactivada'} para {doc_sel['nombre_docente']}."
                     st.rerun()
-                if st.button("Activar/Desactivar", key=f"toggle_doc_{d['id_docente']}", type="secondary"):
-                    nuevo_estado = not bool(d.get("activo", True))
+                except Exception as exc:
+                    st.session_state["msg_err"] = f"No se pudo cambiar estado ({type(exc).__name__})."
+                    st.rerun()
+        with ca3:
+            if st.button("Desactivar TODOS los docentes", key="toggle_all_doc", type="secondary"):
+                try:
+                    # Eliminar todas las ofertas de todos los docentes
+                    for o in ofertas:
+                        supabase.table("oferta_docente").delete().eq("id_oferta", int(o["id_oferta"])).execute()
+                    supabase.table("dim_docente").update({"activo": False}).execute()
+                    st.session_state["msg_ok"] = "Todos los docentes fueron desactivados y sus asignaturas eliminadas."
+                    st.rerun()
+                except Exception as exc:
+                    st.session_state["msg_err"] = f"No se pudo desactivar todos ({type(exc).__name__})."
+                    st.rerun()
+
+        # ---- ASIGNATURAS DEL DOCENTE SELECCIONADO ----
+        st.markdown('<div class="ucn-section-title">Asignaturas asociadas</div>', unsafe_allow_html=True)
+        if mis_ofertas:
+            for o in mis_ofertas:
+                a_nombre = next((a.get("nombre_asignatura", "?") for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), "?")
+                a_codigo = next((a.get("codigo_asignatura", "") for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), "")
+                col_a, col_b = st.columns([4, 1], gap="small")
+                col_a.markdown(f"• {a_nombre} ({a_codigo}) · Par. {o.get('paralelo', 'A')}")
+                if col_b.button("Eliminar asignatura", key=f"del_asig_{o['id_oferta']}", type="secondary"):
                     try:
-                        supabase.table("dim_docente").update({"activo": nuevo_estado}).eq("id_docente", int(d["id_docente"])).execute()
-                        st.session_state["msg_ok"] = f"Cuenta {'activada' if nuevo_estado else 'desactivada'} para {d['nombre_docente']}."
+                        supabase.table("oferta_docente").delete().eq("id_oferta", int(o["id_oferta"])).execute()
+                        st.session_state["msg_ok"] = f"Asignatura eliminada de {doc_sel['nombre_docente']}."
                         st.rerun()
                     except Exception as exc:
-                        st.session_state["msg_err"] = f"No se pudo cambiar estado ({type(exc).__name__})."
+                        st.session_state["msg_err"] = f"No se pudo eliminar ({type(exc).__name__})."
                         st.rerun()
+        else:
+            st.caption("Sin asignaturas asociadas.")
+    else:
+        st.info("No hay docentes registrados.")
 
-            # Mensajes de resultado
-            if st.session_state.get("msg_ok"):
-                st.markdown(f'<div class="ucn-strip-ok">✓ {esc(st.session_state["msg_ok"])}</div>', unsafe_allow_html=True)
-                del st.session_state["msg_ok"]
-            if st.session_state.get("msg_err"):
-                st.markdown(f'<div class="ucn-strip-err">✗ {esc(st.session_state["msg_err"])}</div>', unsafe_allow_html=True)
-                del st.session_state["msg_err"]
+    # ---- MENSAJES DE RESULTADO ----
+    if st.session_state.get("msg_ok"):
+        st.markdown(f'<div class="ucn-strip-ok">✓ {esc(st.session_state["msg_ok"])}</div>', unsafe_allow_html=True)
+        del st.session_state["msg_ok"]
+    if st.session_state.get("msg_err"):
+        st.markdown(f'<div class="ucn-strip-err">✗ {esc(st.session_state["msg_err"])}</div>', unsafe_allow_html=True)
+        del st.session_state["msg_err"]
 
     # ---- FORMULARIO DE EDICIÓN DE CUENTA ----
     if st.session_state.get("edit_doc_id"):
