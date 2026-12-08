@@ -4181,24 +4181,6 @@ def render_gestion_docentes():
                     st.session_state["msg_err"] = f"No se pudo desactivar todos ({type(exc).__name__})."
                     st.rerun()
 
-        # ---- ASIGNATURAS DEL DOCENTE SELECCIONADO ----
-        st.markdown('<div class="ucn-section-title">Asignaturas asociadas</div>', unsafe_allow_html=True)
-        if mis_ofertas:
-            for o in mis_ofertas:
-                a_nombre = next((a.get("nombre_asignatura", "?") for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), "?")
-                a_codigo = next((a.get("codigo_asignatura", "") for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), "")
-                col_a, col_b = st.columns([4, 1], gap="small")
-                col_a.markdown(f"• {a_nombre} ({a_codigo}) · Par. {o.get('paralelo', 'A')}")
-                if col_b.button("Eliminar asignatura", key=f"del_asig_{o['id_oferta']}", type="secondary"):
-                    try:
-                        supabase.table("oferta_docente").delete().eq("id_oferta", int(o["id_oferta"])).execute()
-                        st.session_state["msg_ok"] = f"Asignatura eliminada de {doc_sel['nombre_docente']}."
-                        st.rerun()
-                    except Exception as exc:
-                        st.session_state["msg_err"] = f"No se pudo eliminar ({type(exc).__name__})."
-                        st.rerun()
-        else:
-            st.caption("Sin asignaturas asociadas.")
     else:
         st.info("No hay docentes registrados.")
 
@@ -4227,6 +4209,44 @@ def render_gestion_docentes():
             with ec2:
                 nuevo_pass = st.text_input("Nueva contraseña (dejar vacío para no cambiar)", type="password", key="edit_pass", placeholder="••••••")
                 nuevo_activo = st.checkbox("Cuenta activa", value=st.session_state["edit_doc_activo"], key="edit_activo")
+
+            # ---- GESTIÓN DE ASIGNATURAS DENTRO DE LA EDICIÓN ----
+            mis_ofertas_edit = [o for o in ofertas if int(o["id_docente"]) == int(ed_id)]
+            asig_ids_asociadas = {int(o["id_asignatura"]) for o in mis_ofertas_edit}
+            asig_disponibles = [a for a in asignaturas if a["id_asignatura"] not in asig_ids_asociadas]
+
+            st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+            st.markdown("**Asignaturas asociadas**")
+            if mis_ofertas_edit:
+                for o in mis_ofertas_edit:
+                    a_nombre = next((a.get("nombre_asignatura", "?") for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), "?")
+                    a_codigo = next((a.get("codigo_asignatura", "") for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), "")
+                    ca1, ca2 = st.columns([4, 1], gap="small")
+                    ca1.markdown(f"• {a_nombre} ({a_codigo}) · Par. {o.get('paralelo', 'A')}")
+                    if ca2.button("Eliminar", key=f"edit_del_asig_{o['id_oferta']}", type="secondary"):
+                        try:
+                            supabase.table("oferta_docente").delete().eq("id_oferta", int(o["id_oferta"])).execute()
+                            st.session_state["msg_ok"] = f"Asignatura eliminada de {st.session_state['edit_doc_nombre']}."
+                            st.rerun()
+                        except Exception as exc:
+                            st.session_state["msg_err"] = f"No se pudo eliminar ({type(exc).__name__})."
+                            st.rerun()
+            else:
+                st.caption("Sin asignaturas asociadas.")
+
+            st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+            st.markdown("**Agregar asignaturas**")
+            if asig_disponibles:
+                asig_agregar = st.multiselect(
+                    "Selecciona asignaturas para agregar",
+                    options=[a["id_asignatura"] for a in asig_disponibles],
+                    format_func=lambda x: next(f"{a.get('nombre_asignatura','')} ({a.get('codigo_asignatura','')}) - {a.get('carrera','')}" for a in asig_disponibles if a["id_asignatura"] == x),
+                    key=f"edit_asig_add_{ed_id}",
+                )
+            else:
+                asig_agregar = []
+                st.caption("Todas las asignaturas ya están asociadas.")
+
             ecb1, ecb2, _ = st.columns([1.5, 1.5, 7], gap="small")
             if ecb1.button("Guardar cambios", type="primary", key="edit_guardar"):
                 errores = []
@@ -4246,6 +4266,21 @@ def render_gestion_docentes():
                             upd["contrasena"] = nuevo_pass
                         supabase.table("dim_docente").update(upd).eq("id_docente", ed_id).execute()
                         st.session_state["msg_ok"] = f"Cuenta de {nuevo_nombre} actualizada."
+
+                        # Agregar asignaturas seleccionadas
+                        asig_a_agregar = st.session_state.get(f"edit_asig_add_{ed_id}", [])
+                        for id_asig in asig_a_agregar:
+                            try:
+                                supabase.table("oferta_docente").insert({
+                                    "periodo": periodos_opc[0] if periodos_opc else "",
+                                    "id_asignatura": int(id_asig),
+                                    "paralelo": "A",
+                                    "id_docente": int(ed_id),
+                                }).execute()
+                            except Exception as exc:
+                                st.session_state["msg_err"] = f"Error agregando asignatura ({type(exc).__name__})."
+                                st.rerun()
+
                         st.session_state["edit_doc_id"] = None
                         st.rerun()
                     except Exception as exc:
