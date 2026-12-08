@@ -4129,7 +4129,6 @@ def render_gestion_docentes():
         st.markdown('<div class="ucn-section-title">Docentes registrados</div>', unsafe_allow_html=True)
         filas_doc = []
         for d in sorted(docentes, key=lambda x: x["nombre_docente"]):
-            # Contar asignaturas activas del docente
             mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(d["id_docente"])]
             n_asig = len(mis_ofertas)
             filas_doc.append(
@@ -4154,6 +4153,100 @@ def render_gestion_docentes():
             unsafe_allow_html=True,
         )
         st.markdown("<div style='height:16px;'></div>", unsafe_allow_html=True)
+
+    # ---- EDITAR / ELIMINAR ASIGNATURAS POR DOCENTE ----
+    st.markdown('<div class="ucn-section-title">Editar cuenta y asignar asignaturas</div>', unsafe_allow_html=True)
+    for d in sorted(docentes, key=lambda x: x["nombre_docente"]):
+        mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(d["id_docente"])]
+        with st.expander(f"{d['nombre_docente']} · {d['email']} · {len(mis_ofertas)} asignatura(s)", expanded=False):
+            c_info, c_accion = st.columns([2, 1], gap="medium")
+            with c_info:
+                st.markdown(f"**Asignaturas actuales ({periodo_opc[0] if periodos_opc else ''}):**")
+                if mis_ofertas:
+                    for o in mis_ofertas:
+                        a_nombre = next((a.get("nombre_asignatura", "?") for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), "?")
+                        a_codigo = next((a.get("codigo_asignatura", "") for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), "")
+                        col_a, col_b = st.columns([4, 1], gap="small")
+                        col_a.markdown(f"• {a_nombre} ({a_codigo}) · Par. {o.get('paralelo', 'A')}")
+                        if col_b.button("Eliminar", key=f"del_asig_{o['id_oferta']}", type="secondary"):
+                            try:
+                                supabase.table("oferta_docente").delete().eq("id_oferta", int(o["id_oferta"])).execute()
+                                st.session_state["msg_ok"] = f"Asignatura eliminada de {d['nombre_docente']}."
+                                st.rerun()
+                            except Exception as exc:
+                                st.session_state["msg_err"] = f"No se pudo eliminar ({type(exc).__name__})."
+                                st.rerun()
+                else:
+                    st.caption("Sin asignaturas asociadas.")
+            with c_accion:
+                if st.button("Editar cuenta", key=f"edit_doc_{d['id_docente']}", type="secondary"):
+                    st.session_state["edit_doc_id"] = int(d["id_docente"])
+                    st.session_state["edit_doc_nombre"] = d["nombre_docente"]
+                    st.session_state["edit_doc_email"] = d["email"]
+                    st.session_state["edit_doc_activo"] = bool(d.get("activo", True))
+                    st.rerun()
+                if st.button("Activar/Desactivar", key=f"toggle_doc_{d['id_docente']}", type="secondary"):
+                    nuevo_estado = not bool(d.get("activo", True))
+                    try:
+                        supabase.table("dim_docente").update({"activo": nuevo_estado}).eq("id_docente", int(d["id_docente"])).execute()
+                        st.session_state["msg_ok"] = f"Cuenta {'activada' if nuevo_estado else 'desactivada'} para {d['nombre_docente']}."
+                        st.rerun()
+                    except Exception as exc:
+                        st.session_state["msg_err"] = f"No se pudo cambiar estado ({type(exc).__name__})."
+                        st.rerun()
+
+            # Mensajes de resultado
+            if st.session_state.get("msg_ok"):
+                st.markdown(f'<div class="ucn-strip-ok">✓ {esc(st.session_state["msg_ok"])}</div>', unsafe_allow_html=True)
+                del st.session_state["msg_ok"]
+            if st.session_state.get("msg_err"):
+                st.markdown(f'<div class="ucn-strip-err">✗ {esc(st.session_state["msg_err"])}</div>', unsafe_allow_html=True)
+                del st.session_state["msg_err"]
+
+    # ---- FORMULARIO DE EDICIÓN DE CUENTA ----
+    if st.session_state.get("edit_doc_id"):
+        ed_id = st.session_state["edit_doc_id"]
+        with st.container(border=True):
+            st.markdown(
+                f"""
+                <div style="font-size:20px;font-weight:700;color:#003A70;margin-bottom:4px;">Editar cuenta: {esc(st.session_state['edit_doc_nombre'])}</div>
+                """,
+                unsafe_allow_html=True,
+            )
+            ec1, ec2 = st.columns(2, gap="medium")
+            with ec1:
+                nuevo_nombre = st.text_input("Nombre completo", value=st.session_state["edit_doc_nombre"], key="edit_nombre")
+                nuevo_email = st.text_input("Correo institucional", value=st.session_state["edit_doc_email"], key="edit_email")
+            with ec2:
+                nuevo_pass = st.text_input("Nueva contraseña (dejar vacío para no cambiar)", type="password", key="edit_pass", placeholder="••••••")
+                nuevo_activo = st.checkbox("Cuenta activa", value=st.session_state["edit_doc_activo"], key="edit_activo")
+            ecb1, ecb2, _ = st.columns([1.5, 1.5, 7], gap="small")
+            if ecb1.button("Guardar cambios", type="primary", key="edit_guardar"):
+                errores = []
+                if not nuevo_nombre.strip():
+                    errores.append("Ingresa el nombre completo.")
+                if not validar_email(nuevo_email.strip().lower()):
+                    errores.append("Ingresa un correo electrónico válido.")
+                if any(d["email"].lower() == nuevo_email.strip().lower() and int(d["id_docente"]) != ed_id for d in docentes):
+                    errores.append("Ya existe otro docente con ese correo.")
+                if errores:
+                    for e in errores:
+                        st.markdown(f'<div class="ucn-strip-err">{esc(e)}</div>', unsafe_allow_html=True)
+                else:
+                    try:
+                        upd = {"nombre_docente": nuevo_nombre.strip(), "email": nuevo_email.strip().lower(), "activo": bool(nuevo_activo)}
+                        if nuevo_pass.strip():
+                            upd["contrasena"] = nuevo_pass
+                        supabase.table("dim_docente").update(upd).eq("id_docente", ed_id).execute()
+                        st.session_state["msg_ok"] = f"Cuenta de {nuevo_nombre} actualizada."
+                        st.session_state["edit_doc_id"] = None
+                        st.rerun()
+                    except Exception as exc:
+                        st.session_state["msg_err"] = f"No se pudo actualizar ({type(exc).__name__})."
+                        st.rerun()
+            if ecb2.button("Cancelar", type="secondary", key="edit_cancelar"):
+                st.session_state["edit_doc_id"] = None
+                st.rerun()
 
     # ---- FORMULARIO DE CREACIÓN ----
     with st.container(border=True):
