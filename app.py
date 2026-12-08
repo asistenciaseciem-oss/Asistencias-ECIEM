@@ -1166,7 +1166,7 @@ def cargar_hechos_detallados() -> pd.DataFrame:
                 "id_asignatura, paralelo, estado, periodo, id_funcionario, "
                 "dias_tramitacion, cantidad_documentos_adjuntos, tipo_documento, "
                 "nombre_archivo, " + ("ruta_archivo, " if con_ruta else "") + "observacion_revision, "
-                "dim_estudiante(rut, nombre_estudiante, nombre_carrera, anio_ingreso, estado_matricula), "
+                "dim_estudiante(rut, nombre_estudiante, nombre_carrera, anio_ingreso, estado_matricula, email), "
                 "dim_asignatura(id_asignatura, carrera, semestre, codigo_asignatura, nombre_asignatura), "
                 "dim_funcionario(id_funcionario, nombre_funcionario, rol)"
             )
