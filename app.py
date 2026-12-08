@@ -1813,7 +1813,7 @@ def render_eciem_nav_pills(total_sol: int = 0, en_proc: int = 0):
     pag = st.session_state.pagina
 
     if rol == "Secretaría":
-        c1, c2, c3, c4, c5 = st.columns([1.15, 1.75, 2.05, 1.65, 1.70], gap="small")
+        c1, c2, c3, c4, c5, c6 = st.columns([1.05, 1.65, 1.95, 1.55, 1.55, 1.35], gap="small")
         c1.markdown('<span class="ucn-nav-marker"></span>', unsafe_allow_html=True)
         if c1.button("🏠 Inicio", type="primary" if pag == "Inicio" else "secondary", use_container_width=True, key="pill_ini"):
             st.session_state.pagina = "Inicio"
@@ -1832,6 +1832,9 @@ def render_eciem_nav_pills(total_sol: int = 0, en_proc: int = 0):
         if c5.button("📊 Generar reporte", type="primary" if pag == "Generar reporte" else "secondary", use_container_width=True, key="pill_rep"):
             st.session_state.reporte_listo = False
             st.session_state.pagina = "Generar reporte"
+            st.rerun()
+        if c6.button("👥 Docentes", type="primary" if pag == "Gestionar docentes" else "secondary", use_container_width=True, key="pill_doc"):
+            st.session_state.pagina = "Gestionar docentes"
             st.rerun()
     elif rol == "Jefatura de Carrera":
         c1, c2, c3, _ = st.columns([1.2, 2.2, 1.8, 4.8], gap="small")
@@ -3333,8 +3336,8 @@ def normalizar_encabezado(texto) -> str:
 
 
 _ALIAS = {}
-for _canon, _lista in COLUMNAS.items():
-    for _prio, _alias in enumerate(_lista):
+for _canon, _col_vals in COLUMNAS.items():
+    for _prio, _alias in enumerate(_col_vals):
         _ALIAS.setdefault(_alias, (_canon, _prio))
 
 
@@ -4103,6 +4106,165 @@ def render_generar_reporte():
             st.rerun()
 
 # ==============================================================================
+# PANTALLA 07: GESTIÓN DE DOCENTES (SECRETARÍA)
+# ==============================================================================
+def render_gestion_docentes():
+    if st.session_state.usuario["rol"] != "Secretaría":
+        st.session_state.pagina = "Inicio"
+        st.rerun()
+
+    df_all = cargar_hechos_detallados()
+    asignaturas, estudiantes, docentes, ofertas = cargar_catalogos()
+    periodos_opc = obtener_periodos_dinamicos(df_all, ofertas)
+
+    total_sol = df_all["numero_solicitud"].nunique() if not df_all.empty else 0
+    en_proc = df_all[df_all["estado"] == "En proceso"]["numero_solicitud"].nunique() if not df_all.empty else 0
+
+    render_topbar("Inicio")
+    render_banner("Crear cuenta de docente", "Asigna credenciales de acceso y vincula al profesor con sus asignaturas.")
+    render_eciem_nav_pills(total_sol, en_proc)
+
+    # ---- LISTADO DE DOCENTES EXISTENTES ----
+    if docentes:
+        st.markdown('<div class="ucn-section-title">Docentes registrados</div>', unsafe_allow_html=True)
+        filas_doc = []
+        for d in sorted(docentes, key=lambda x: x["nombre_docente"]):
+            # Contar asignaturas activas del docente
+            mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(d["id_docente"])]
+            n_asig = len(mis_ofertas)
+            filas_doc.append(
+                f"<tr>"
+                f"<td><strong>{esc(d['nombre_docente'])}</strong></td>"
+                f"<td>{esc(d['email'])}</td>"
+                f"<td>{n_asig} asignatura(s)</td>"
+                f"<td>{'✓ Activo' if d.get('activo') else '✗ Inactivo'}</td>"
+                f"</tr>"
+            )
+        st.markdown(
+            f"""
+            <div class="ucn-table-wrap">
+                <table class="ucn-table">
+                    <thead>
+                        <tr><th>Nombre</th><th>Correo</th><th>Asignaturas</th><th>Estado</th></tr>
+                    </thead>
+                    <tbody>{''.join(filas_doc)}</tbody>
+                </table>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.markdown("<div style='height:16px;'></div>", unsafe_allow_html=True)
+
+    # ---- FORMULARIO DE CREACIÓN ----
+    with st.container(border=True):
+        st.markdown('<span class="ucn-solid-card"></span>', unsafe_allow_html=True)
+        st.markdown(
+            """
+            <div style="font-size:20px;font-weight:700;color:#003A70;margin-bottom:4px;">Nueva cuenta de docente</div>
+            <div style="font-size:13.5px;color:#475569;margin-bottom:16px;">Crea credenciales de acceso y vincula al docente con una o más asignaturas.</div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        c1, c2 = st.columns(2, gap="medium")
+        with c1:
+            nom_doc = st.text_input("Nombre completo", key="gd_nom", placeholder="Ej.: Carlos Silva")
+            mail_doc = st.text_input("Correo institucional", key="gd_mail", placeholder="carlos.silva@ucn.cl")
+        with c2:
+            pass_doc = st.text_input("Contraseña", type="password", key="gd_pass", placeholder="Mínimo 6 caracteres")
+            pass_doc2 = st.text_input("Confirmar contraseña", type="password", key="gd_pass2", placeholder="Repite la contraseña")
+            periodo_doc = st.selectbox("Período académico", periodos_opc, index=0, key="gd_periodo")
+
+        st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+        st.markdown("**Asignaturas a asociar**")
+
+        # Opciones de asignaturas (id, etiqueta)
+        opciones_asig = []
+        for a in asignaturas:
+            label = f"{a.get('nombre_asignatura','')} ({a.get('codigo_asignatura','')}) - {a.get('carrera','')} - Nivel {a.get('semestre','')}"
+            opciones_asig.append((a["id_asignatura"], label))
+
+        asig_sel = st.multiselect(
+            "Selecciona una o más asignaturas",
+            options=[o[0] for o in opciones_asig],
+            format_func=lambda x: next(o[1] for o in opciones_asig if o[0] == x),
+            key="gd_asig",
+            help="El docente tendrá acceso a estas asignaturas en el período seleccionado."
+        )
+
+        crear_btn = st.button("Crear cuenta docente", type="primary", use_container_width=True, key="gd_crear")
+
+    if crear_btn:
+        errores = []
+        if not nom_doc.strip():
+            errores.append("Ingresa el nombre completo.")
+        if not validar_email(mail_doc.strip().lower()):
+            errores.append("Ingresa un correo electrónico válido.")
+        if len(pass_doc) < 6:
+            errores.append("La contraseña debe tener al menos 6 caracteres.")
+        if pass_doc != pass_doc2:
+            errores.append("Las contraseñas no coinciden.")
+        if not asig_sel:
+            errores.append("Selecciona al menos una asignatura.")
+
+        # Verificar correo duplicado
+        mail_clean = mail_doc.strip().lower()
+        if any(d["email"].lower() == mail_clean for d in docentes):
+            errores.append("Ya existe un docente con ese correo electrónico.")
+
+        if errores:
+            for e in errores:
+                st.markdown(f'<div class="ucn-strip-err">{esc(e)}</div>', unsafe_allow_html=True)
+        else:
+            try:
+                # Insertar docente
+                ins = supabase.table("dim_docente").insert({
+                    "nombre_docente": nom_doc.strip(),
+                    "email": mail_clean,
+                    "contrasena": pass_doc,
+                    "activo": True,
+                }).execute()
+                id_doc = ins.data[0]["id_docente"]
+
+                # Insertar oferta_docente para cada asignatura seleccionada
+                for id_asig in asig_sel:
+                    supabase.table("oferta_docente").insert({
+                        "periodo": periodo_doc,
+                        "id_asignatura": int(id_asig),
+                        "paralelo": "A",
+                        "id_docente": int(id_doc),
+                    }).execute()
+
+                st.session_state["docente_creado"] = {
+                    "nombre": nom_doc.strip(),
+                    "email": mail_clean,
+                    "asignaturas": len(asig_sel),
+                    "periodo": periodo_doc,
+                }
+                st.rerun()
+            except Exception as exc:
+                st.markdown(f'<div class="ucn-strip-err">No se pudo crear la cuenta ({type(exc).__name__}).</div>', unsafe_allow_html=True)
+
+    # ---- CONFIRMACIÓN ----
+    if st.session_state.get("docente_creado"):
+        info = st.session_state["docente_creado"]
+        st.markdown(
+            f'<div class="ucn-strip-ok">✓ Cuenta creada para <strong>{esc(info["nombre"])}</strong> '
+            f'({esc(info["email"])}). '
+            f'{info["asignaturas"]} asignatura(s) asociada(s) en período <strong>{esc(info["periodo"])}</strong>.</div>',
+            unsafe_allow_html=True,
+        )
+        b1, b2, _ = st.columns([2.0, 2.0, 6.0])
+        if b1.button("Crear otro docente", type="secondary", key="gd_otro"):
+            st.session_state["docente_creado"] = None
+            st.rerun()
+        if b2.button("Volver al inicio", type="secondary", key="gd_volver"):
+            st.session_state["docente_creado"] = None
+            st.session_state.pagina = "Inicio"
+            st.rerun()
+
+
+# ==============================================================================
 # ENRUTADOR PRINCIPAL
 # ==============================================================================
 if st.session_state.usuario is None:
@@ -4121,3 +4283,5 @@ else:
         render_cargar_planilla()
     elif pagina == "Generar reporte":
         render_generar_reporte()
+    elif pagina == "Gestionar docentes":
+        render_gestion_docentes()
