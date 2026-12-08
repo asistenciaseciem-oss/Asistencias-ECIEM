@@ -1166,7 +1166,7 @@ def cargar_hechos_detallados() -> pd.DataFrame:
                 "id_asignatura, paralelo, estado, periodo, id_funcionario, "
                 "dias_tramitacion, cantidad_documentos_adjuntos, tipo_documento, "
                 "nombre_archivo, " + ("ruta_archivo, " if con_ruta else "") + "observacion_revision, "
-                "dim_estudiante(rut, nombre_estudiante, nombre_carrera, anio_ingreso, estado_matricula), "
+                "dim_estudiante(rut, nombre_estudiante, nombre_carrera, anio_ingreso, estado_matricula, email), "
                 "dim_asignatura(id_asignatura, carrera, semestre, codigo_asignatura, nombre_asignatura), "
                 "dim_funcionario(id_funcionario, nombre_funcionario, rol)"
             )
@@ -1217,6 +1217,7 @@ def cargar_hechos_detallados() -> pd.DataFrame:
                 "rut_bd": r["rut_estudiante"],
                 "rut_estudiante": formatear_rut_visual(r["rut_estudiante"]),
                 "nombre_estudiante": est.get("nombre_estudiante", ""),
+                "email_estudiante": est.get("email", ""),
                 "nombre_carrera": est.get("nombre_carrera", ""),
                 "id_asignatura": r["id_asignatura"],
                 "carrera_asignatura": asig.get("carrera", ""),
@@ -1543,6 +1544,36 @@ def enviar_aviso_correo(asunto: str, lineas: list, carreras) -> tuple:
 def render_aviso_correo():
     """Muestra bajo la confirmación si el correo salió o falló."""
     aviso = st.session_state.get("aviso_correo")
+    if not aviso:
+        return
+    clase = "ucn-strip-ok" if aviso["ok"] else "ucn-strip-warn"
+    icono = "✉️" if aviso["ok"] else "⚠️"
+    st.markdown(f'<div class="{clase}">{icono} {esc(aviso["mensaje"])}</div>', unsafe_allow_html=True)
+
+
+def enviar_notificacion_estudiante(email_estudiante: str, asunto: str, lineas: list) -> tuple:
+    """
+    Envía una notificación por correo al estudiante.
+    En modo prueba, redirige a NOTIFY_TEST_TO.
+    """
+    cfg, motivo = config_desde(_secretos_dict())
+    if not cfg:
+        return False, f"No se envió el correo: {motivo}."
+    # En modo prueba, todo va a NOTIFY_TEST_TO; en producción va al correo del estudiante.
+    destinos = list(dict.fromkeys(cfg["test_to"])) if cfg["mode"] == "prueba" else [email_estudiante]
+    if not destinos:
+        return False, "No se envió el correo: no hay destinatarios configurados."
+    try:
+        enviar(cfg, construir_mensaje(cfg, asunto, lineas, destinos))
+    except Exception as exc:
+        return False, (f"No se pudo enviar el correo ({explicar_error(exc)}).")
+    sufijo = " (modo prueba)" if cfg["mode"] == "prueba" else ""
+    return True, f"Correo enviado a {', '.join(destinos)}{sufijo}."
+
+
+def render_aviso_correo_estudiante():
+    """Muestra debajo de la resolución si el correo al estudiante salió o falló."""
+    aviso = st.session_state.get("aviso_correo_estudiante")
     if not aviso:
         return
     clase = "ucn-strip-ok" if aviso["ok"] else "ucn-strip-warn"
@@ -3194,7 +3225,36 @@ def render_consultar_revisar():
                             "observacion_revision": obs_final,
                         }
                     ).eq("numero_solicitud", int(sol_sel)).execute()
+
+                    # Enviar notificación al estudiante al aceptar o rechazar
+                    email_est = primera.get("email_estudiante", "") or ""
+                    if email_est and accion in ("Aceptado", "Rechazado"):
+                        if accion == "Aceptado":
+                            asunto_est = f"Solicitud #{sol_sel} · Aceptada · {primera.get('nombre_carrera', '')}"
+                            lineas_est = [
+                                f"Estudiante: {primera['nombre_estudiante']}",
+                                f"Solicitud #{sol_sel}",
+                                f"Estado: Aceptada ✓",
+                                f"Carrera: {primera.get('nombre_carrera', '')}",
+                                f"Período: {primera.get('periodo', '')}",
+                                f"Motivo: {obs_final}",
+                            ]
+                        else:  # Rechazado
+                            asunto_est = f"Solicitud #{sol_sel} · Rechazada · {primera.get('nombre_carrera', '')}"
+                            lineas_est = [
+                                f"Estudiante: {primera['nombre_estudiante']}",
+                                f"Solicitud #{sol_sel}",
+                                f"Estado: Rechazada ✗",
+                                f"Carrera: {primera.get('nombre_carrera', '')}",
+                                f"Período: {primera.get('periodo', '')}",
+                                f"Motivo: {observacion.strip()}",
+                            ]
+                        ok_est, msg_est = enviar_notificacion_estudiante(email_est, asunto_est, lineas_est)
+                        st.session_state["aviso_correo_estudiante"] = {"ok": ok_est, "mensaje": msg_est}
+
                     st.rerun()
+
+            render_aviso_correo_estudiante()
 
             st.markdown(
                 f"""
