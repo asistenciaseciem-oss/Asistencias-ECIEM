@@ -1,15 +1,29 @@
+from __future__ import annotations
+
 import base64
+import csv
+import difflib
 import html
 import io
+import numbers
 import os
 import re
+import smtplib
+import ssl
 import unicodedata
-from datetime import date, datetime
+import uuid
+from datetime import date, datetime, timedelta
+from email import policy as _policy
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+
 import pandas as pd
 import streamlit as st
-from openpyxl import Workbook
+import streamlit.components.v1 as components
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 from supabase import create_client, Client
 
 # ==============================================================================
@@ -46,6 +60,18 @@ CARRERAS_OFICIALES = [
     "Ingeniería Comercial",
     "Ingeniería en Información y Control de Gestión",
 ]
+
+# Cada Jefatura de Carrera ve únicamente a los estudiantes de su carrera.
+# Para agregar otro usuario, basta con sumar su correo a este diccionario.
+CARRERA_POR_CORREO = {
+    "jc.iicg.cqbo@ucn.cl": "Ingeniería en Información y Control de Gestión",
+    "jc.ico.cqbo@ucn.cl": "Ingeniería Comercial",
+}
+
+def carrera_del_usuario(user: dict):
+    """Carrera asignada al usuario según su correo (None = sin restricción)."""
+    correo = str((user or {}).get("email", "")).strip().lower()
+    return CARRERA_POR_CORREO.get(correo)
 
 ESTADOS_OFICIALES = ["En proceso", "Aceptado", "Rechazado"]
 
@@ -739,7 +765,211 @@ table.ucn-table tbody tr.ucn-row-selected {
 }
 </style>
 """
-st.markdown(CSS_BASE, unsafe_allow_html=True)
+# ==============================================================================
+# INTERFAZ MÓVIL (≤ 768 px): columnas apiladas, tablas en tarjetas,
+# navegación inferior fija y controles táctiles. En escritorio no cambia nada.
+# ==============================================================================
+_COL = ':is(div[data-testid="stColumn"], div[data-testid="column"])'
+CSS_MOVIL = """
+<style>
+/* Marcador invisible que identifica la fila de navegación principal */
+div[data-testid="stElementContainer"]:has(.ucn-nav-marker),
+.element-container:has(.ucn-nav-marker) { display: none !important; }
+
+@media (max-width: 768px) {
+
+    /* ---------- Contenedor general ---------- */
+    .block-container {
+        max-width: 100% !important;
+        padding: 0.6rem 0.75rem 6.5rem 0.75rem !important;
+    }
+    .stApp:has(.ucn-login-fixedbar) .block-container {
+        padding-top: 4.8rem !important;
+        padding-bottom: 2rem !important;
+    }
+
+    /* ---------- Columnas apiladas (una debajo de otra) ---------- */
+    div[data-testid="stHorizontalBlock"] {
+        flex-wrap: wrap !important;
+        gap: 0.6rem !important;
+    }
+    div[data-testid="stHorizontalBlock"] > §COL§ {
+        flex: 1 1 100% !important;
+        width: 100% !important;
+        min-width: 100% !important;
+    }
+    /* Filas formadas solo por botones: dos por fila */
+    div[data-testid="stHorizontalBlock"] > §COL§:has(.stButton, .stDownloadButton):not(:has(input, textarea, [data-baseweb="select"], [data-testid="stFileUploader"], [data-testid="stMarkdown"])) {
+        flex: 1 1 calc(50% - 0.6rem) !important;
+        min-width: calc(50% - 0.6rem) !important;
+        width: auto !important;
+    }
+
+    /* ---------- Encabezado y banner compactos ---------- */
+    .ucn-header-bar { padding: 8px 12px; min-height: 52px; flex-wrap: wrap; row-gap: 6px; }
+    .ucn-brand-group { gap: 10px; flex-wrap: nowrap; }
+    .ucn-brand-logo { max-height: 30px; }
+    .ucn-logo-box { height: 32px; }
+    .ucn-unit-title { font-size: 12px; }
+    .ucn-unit-sub { display: none; }
+    .ucn-role-pill { font-size: 11.5px; height: 24px; padding: 0 10px; }
+
+    .ucn-banner { flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px 16px; border-left-width: 5px; margin-bottom: 12px; }
+    .ucn-banner h1 { font-size: 20px !important; }
+    .ucn-banner p { font-size: 12.5px !important; }
+    .ucn-banner-tag { font-size: 11px; padding: 4px 10px; }
+
+    /* ---------- Tarjetas, KPI y títulos ---------- */
+    html body [data-testid="stVerticalBlockBorderWrapper"],
+    html body div[data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .ucn-solid-card),
+    html body div[data-testid="stVerticalBlock"]:has(> .element-container .ucn-solid-card) {
+        padding: 1rem !important;
+        border-radius: 14px !important;
+    }
+    .ucn-kpi-card { padding: 14px 16px; margin-bottom: 8px; }
+    .ucn-kpi-number { font-size: 26px; padding: 8px 14px; }
+    .ucn-section-title { font-size: 15px; margin: 14px 0 8px 0; }
+    .ucn-summary-bar { gap: 8px 16px; padding: 10px 14px; font-size: 12.5px; }
+
+    /* ---------- Tablas convertidas en tarjetas ---------- */
+    .ucn-table-wrap { background: transparent; border: none; box-shadow: none; overflow: visible; }
+    table.ucn-table, table.ucn-table tbody, table.ucn-table tr, table.ucn-table td { display: block; width: 100%; box-sizing: border-box; }
+    table.ucn-table thead { display: none; }
+    table.ucn-table tbody tr {
+        background: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 14px;
+        padding: 6px 14px;
+        margin-bottom: 10px;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+    }
+    table.ucn-table td {
+        position: relative;
+        padding: 8px 0 8px 40% !important;
+        min-height: 20px;
+        border-bottom: 1px dashed #E8EEF5 !important;
+        word-break: break-word;
+    }
+    table.ucn-table tbody tr td:last-child { border-bottom: none !important; }
+    table.ucn-table td::before {
+        content: attr(data-label);
+        position: absolute;
+        left: 0;
+        top: 9px;
+        width: 36%;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.3px;
+        color: #64748B;
+    }
+    .ucn-badge { min-width: auto; }
+
+    /* ---------- Controles táctiles ---------- */
+    html body input, html body textarea { font-size: 16px !important; }
+    html body div.stButton > button,
+    html body div.stDownloadButton > button,
+    html body div.stFormSubmitButton > button {
+        min-height: 46px !important;
+        height: auto !important;
+        padding: 6px 14px !important;
+    }
+
+    /* ---------- Pantalla de inicio de sesión ---------- */
+    .ucn-login-fixedbar { height: 56px !important; padding: 0 14px !important; }
+    .ucn-login-fixedbar .ucn-campus-tag,
+    .ucn-login-fixedbar .ucn-unit-sub { display: none !important; }
+    .ucn-login-left-col {
+        min-height: auto !important;
+        border-right: none !important;
+        border-bottom: 4px solid #E6B800 !important;
+        padding: 0 0 18px 0 !important;
+    }
+    .ucn-hero-h1 { font-size: 28px !important; }
+    .ucn-hero-p { font-size: 15px !important; margin-bottom: 14px !important; max-width: 100% !important; }
+
+    /* ---------- Barra de navegación inferior fija ---------- */
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) {
+        position: fixed !important;
+        left: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        z-index: 9990 !important;
+        width: 100% !important;
+        margin: 0 !important;
+        flex-wrap: nowrap !important;
+        gap: 4px !important;
+        background: #FFFFFF;
+        border-top: 1px solid #DCE5F0;
+        box-shadow: 0 -4px 16px rgba(0, 28, 70, 0.10);
+        padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px)) 6px !important;
+    }
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) > §COL§:has(.stButton),
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) > §COL§ {
+        flex: 1 1 0 !important;
+        min-width: 0 !important;
+        width: auto !important;
+    }
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) > §COL§:not(:has(.stButton)) {
+        display: none !important;
+    }
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) div.stButton > button {
+        height: 54px !important;
+        min-height: 54px !important;
+        padding: 2px 3px !important;
+        border-radius: 12px !important;
+    }
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) div.stButton > button p {
+        font-size: 10.5px !important;
+        line-height: 1.15 !important;
+        white-space: normal !important;
+        text-align: center !important;
+    }
+}
+</style>
+""".replace("§COL§", _COL)
+
+st.markdown(CSS_BASE + CSS_MOVIL, unsafe_allow_html=True)
+
+# ------------------------------------------------------------------------------
+# Tablas responsivas: agrega data-label (nombre de la columna) a cada <td> para
+# que en el celular cada fila se muestre como una tarjeta "campo: valor".
+# ------------------------------------------------------------------------------
+def _agregar_data_labels(html_txt: str) -> str:
+    def procesar_tabla(m):
+        tabla = m.group(0)
+        headers = [re.sub(r"<[^>]+>", "", h).strip() for h in re.findall(r"<th[^>]*>(.*?)</th>", tabla, flags=re.S)]
+        if not headers:
+            return tabla
+
+        def procesar_fila(fm):
+            fila = fm.group(0)
+            if "<th" in fila:
+                return fila
+            contador = {"i": 0}
+
+            def celda(cm):
+                i = contador["i"]
+                contador["i"] += 1
+                etiqueta = headers[i] if i < len(headers) else ""
+                return f'<td{cm.group(1)} data-label="{html.escape(etiqueta, quote=True)}">'
+
+            return re.sub(r"<td([^>]*)>", celda, fila)
+
+        return re.sub(r"<tr[^>]*>.*?</tr>", procesar_fila, tabla, flags=re.S)
+
+    return re.sub(r'<table class="ucn-table">.*?</table>', procesar_tabla, html_txt, flags=re.S)
+
+if not getattr(st.markdown, "_ucn_responsivo", False):
+    _markdown_original = st.markdown
+
+    def _markdown_responsivo(body, *args, **kwargs):
+        if isinstance(body, str) and 'class="ucn-table"' in body:
+            body = _agregar_data_labels(body)
+        return _markdown_original(body, *args, **kwargs)
+
+    _markdown_responsivo._ucn_responsivo = True
+    st.markdown = _markdown_responsivo
 
 # ==============================================================================
 # CONEXIÓN A SUPABASE
@@ -927,21 +1157,29 @@ def asegurar_docente_y_oferta(
     return id_doc
 
 def cargar_hechos_detallados() -> pd.DataFrame:
-    res = (
-        supabase.table("hechos_justificacion")
-        .select(
-            "id_hecho, numero_solicitud, id_fecha_ingreso, id_fecha_resolucion, "
-            "fecha_inicio_ausencia, fecha_termino_ausencia, rut_estudiante, "
-            "id_asignatura, paralelo, estado, periodo, id_funcionario, "
-            "dias_tramitacion, cantidad_documentos_adjuntos, tipo_documento, "
-            "nombre_archivo, observacion_revision, "
-            "dim_estudiante(rut, nombre_estudiante, nombre_carrera, anio_ingreso, estado_matricula), "
-            "dim_asignatura(id_asignatura, carrera, semestre, codigo_asignatura, nombre_asignatura), "
-            "dim_funcionario(id_funcionario, nombre_funcionario, rol)"
+    def _leer(con_ruta: bool):
+        return (
+            supabase.table("hechos_justificacion")
+            .select(
+                "id_hecho, numero_solicitud, id_fecha_ingreso, id_fecha_resolucion, "
+                "fecha_inicio_ausencia, fecha_termino_ausencia, rut_estudiante, "
+                "id_asignatura, paralelo, estado, periodo, id_funcionario, "
+                "dias_tramitacion, cantidad_documentos_adjuntos, tipo_documento, "
+                "nombre_archivo, " + ("ruta_archivo, " if con_ruta else "") + "observacion_revision, "
+                "dim_estudiante(rut, nombre_estudiante, nombre_carrera, anio_ingreso, estado_matricula), "
+                "dim_asignatura(id_asignatura, carrera, semestre, codigo_asignatura, nombre_asignatura), "
+                "dim_funcionario(id_funcionario, nombre_funcionario, rol)"
+            )
+            .order("numero_solicitud", desc=True)
+            .execute()
         )
-        .order("numero_solicitud", desc=True)
-        .execute()
-    )
+
+    try:
+        res = _leer(True)
+        st.session_state["col_ruta_ok"] = True
+    except Exception:
+        res = _leer(False)  # la columna ruta_archivo todavía no existe en la base
+        st.session_state["col_ruta_ok"] = False
     if not res.data:
         return pd.DataFrame()
 
@@ -995,6 +1233,7 @@ def cargar_hechos_detallados() -> pd.DataFrame:
                 "cantidad_documentos_adjuntos": r.get("cantidad_documentos_adjuntos", 0),
                 "tipo_documento": r.get("tipo_documento") or "",
                 "nombre_archivo": r.get("nombre_archivo") or "",
+                "ruta_archivo": r.get("ruta_archivo") or "",
                 "observacion_revision": r.get("observacion_revision") or "",
             }
         )
@@ -1031,15 +1270,8 @@ def verificar_duplicado_o_cruce(
     return None
 
 def parsear_fecha_flexible(valor):
-    if pd.isna(valor) or str(valor).strip() == "":
-        return None
-    texto = str(valor).strip()
-    for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%Y/%m/%d"):
-        try:
-            return datetime.strptime(texto, fmt).date()
-        except ValueError:
-            continue
-    return None
+    """Fecha de Excel, número de serie o texto (dd/mm/aaaa, aaaa-mm-dd, ...) -> date. Ver py."""
+    return parsear_fecha(valor)
 
 def generar_excel_institucional(df_datos: pd.DataFrame, titulo_hoja: str, subtitulo: str) -> bytes:
     wb = Workbook()
@@ -1147,6 +1379,311 @@ def generar_excel_institucional(df_datos: pd.DataFrame, titulo_hoja: str, subtit
     return buf.getvalue()
 
 # ==============================================================================
+# ENVÍO DE CORREOS POR SMTP (lógica)
+# ==============================================================================
+# Avisos por correo (SMTP) del sistema de Gestión de Inasistencias.
+#
+# No depende de Streamlit: recibe los secretos como diccionario (la app le pasa st.secrets).
+#
+# Claves en .streamlit/secrets.toml (ver secrets.toml.example):
+#     SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD     obligatorias
+#     SMTP_FROM          remitente visible (por defecto SMTP_USER)
+#     SMTP_SECURITY      "starttls" | "ssl" | "none"  (por defecto: ssl si el puerto es 465, si no starttls)
+#     NOTIFY_MODE        "prueba" (defecto) | "produccion"
+#     NOTIFY_TEST_TO     correo(s) que reciben TODO mientras NOTIFY_MODE = "prueba"
+#     NOTIFY_CC          correo(s) en copia cuando NOTIFY_MODE = "produccion"
+
+PIE = ("Mensaje automático del sistema de Gestión de Inasistencias · ECIEM UCN. "
+       "Ingresa a la plataforma para revisar el detalle.")
+
+
+def _lista(valor) -> list:
+    if not valor:
+        return []
+    if isinstance(valor, str):
+        valor = valor.replace(";", ",").split(",")
+    return [str(v).strip() for v in valor if str(v).strip()]
+
+
+def config_desde(secretos) -> tuple:
+    """Devuelve (config, None) o (None, motivo legible) a partir de un dict de secretos."""
+    try:
+        s = dict(secretos or {})
+    except Exception:
+        s = {}
+    faltan = [k for k in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD") if not s.get(k)]
+    if faltan:
+        return None, "falta configurar " + ", ".join(faltan) + " en los secretos"
+    try:
+        puerto = int(s.get("SMTP_PORT", 587))
+    except (TypeError, ValueError):
+        return None, "SMTP_PORT debe ser un número (587 o 465)"
+    seguridad = str(s.get("SMTP_SECURITY") or ("ssl" if puerto == 465 else "starttls")).lower()
+    if seguridad not in ("starttls", "ssl", "none"):
+        return None, "SMTP_SECURITY debe ser starttls, ssl o none"
+    host = str(s["SMTP_HOST"]).strip()
+    clave = str(s["SMTP_PASSWORD"])
+    if "gmail" in host.lower():
+        clave = clave.replace(" ", "")  # las contraseñas de aplicación de Google se copian con espacios
+    modo = str(s.get("NOTIFY_MODE") or "prueba").strip().lower()
+    modo = "produccion" if modo in ("produccion", "producción", "prod") else "prueba"
+    return {
+        "host": host,
+        "port": puerto,
+        "security": seguridad,
+        "user": str(s["SMTP_USER"]).strip(),
+        "password": clave,
+        "from": str(s.get("SMTP_FROM") or s["SMTP_USER"]).strip(),
+        "mode": modo,
+        "test_to": _lista(s.get("NOTIFY_TEST_TO")),
+        "cc": _lista(s.get("NOTIFY_CC")),
+    }, None
+
+
+def resolver_destinatarios(cfg: dict, correos_jefatura: list) -> list:
+    """En modo prueba todo va a NOTIFY_TEST_TO; en producción a la jefatura + NOTIFY_CC."""
+    if cfg["mode"] == "prueba":
+        return list(dict.fromkeys(cfg["test_to"]))
+    return list(dict.fromkeys(list(correos_jefatura) + cfg["cc"]))
+
+
+def construir_mensaje(cfg: dict, asunto: str, lineas: list, destinos: list) -> EmailMessage:
+    if cfg["mode"] == "prueba":
+        asunto = f"[PRUEBA] {asunto}"
+    cuerpo_html = (
+        '<div style="font-family:Arial,sans-serif;color:#1E293B;font-size:14px;">'
+        f'<h3 style="color:#003A70;margin:0 0 10px 0;">{html.escape(asunto)}</h3>'
+        + "".join(f'<div style="margin:3px 0;">{html.escape(str(l))}</div>' for l in lineas)
+        + f'<p style="color:#64748B;font-size:12px;margin-top:16px;">{html.escape(PIE)}</p></div>'
+    )
+    # Líneas de encabezado largas: evita un error de Python que borra el espacio
+    # al partir asuntos con tildes en varias líneas.
+    msg = EmailMessage(policy=_policy.SMTP.clone(max_line_length=998))
+    msg["Subject"] = asunto
+    msg["From"] = cfg["from"]
+    msg["To"] = ", ".join(destinos)
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=(cfg["from"].split("@")[-1] or None))
+    msg.set_content("\n".join(str(l) for l in lineas) + "\n\n" + PIE)
+    msg.add_alternative(cuerpo_html, subtype="html")
+    return msg
+
+
+def enviar(cfg: dict, msg: EmailMessage, timeout: int = 15) -> None:
+    """Envía el mensaje; deja pasar la excepción para que quien llama la traduzca."""
+    contexto = ssl.create_default_context()
+    if cfg["security"] == "ssl":
+        servidor = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=timeout, context=contexto)
+    else:
+        servidor = smtplib.SMTP(cfg["host"], cfg["port"], timeout=timeout)
+    with servidor:
+        if cfg["security"] == "starttls":
+            servidor.starttls(context=contexto)
+        if cfg["user"] and cfg["password"] and cfg["security"] != "none":
+            servidor.login(cfg["user"], cfg["password"])
+        servidor.send_message(msg)
+
+
+def explicar_error(exc: Exception) -> str:
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return ("el servidor rechazó usuario/contraseña (en Gmail se necesita una contraseña de "
+                "aplicación con verificación en 2 pasos activa)")
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return "el servidor rechazó la dirección de destino"
+    if isinstance(exc, (TimeoutError, OSError)) and not isinstance(exc, smtplib.SMTPException):
+        return f"no se pudo conectar a {type(exc).__name__}: revisa SMTP_HOST/SMTP_PORT o la red"
+    return type(exc).__name__
+
+
+def enviar_aviso(secretos, asunto: str, lineas: list, correos_jefatura: list) -> tuple:
+    """Punto de entrada usado por la app. Nunca lanza excepciones: devuelve (ok, mensaje)."""
+    cfg, motivo = config_desde(secretos)
+    if not cfg:
+        return False, f"No se envió el aviso por correo: {motivo}."
+    destinos = resolver_destinatarios(cfg, correos_jefatura)
+    if not destinos:
+        if cfg["mode"] == "prueba":
+            return False, "No se envió el aviso por correo: modo prueba sin NOTIFY_TEST_TO configurado."
+        return False, "No se envió el aviso por correo: no hay destinatarios configurados para la carrera."
+    try:
+        enviar(cfg, construir_mensaje(cfg, asunto, lineas, destinos))
+    except Exception as exc:
+        return False, (f"No se pudo enviar el aviso por correo ({explicar_error(exc)}). "
+                       "El registro quedó guardado igualmente.")
+    sufijo = " (modo prueba)" if cfg["mode"] == "prueba" else ""
+    return True, f"Aviso enviado por correo a {', '.join(destinos)}{sufijo}."
+
+# ==============================================================================
+# AVISOS POR CORREO (SMTP) · se envían al registrar una solicitud o cargar una planilla
+# ==============================================================================
+# La lógica SMTP vive en py. El modo (prueba / producción) y los
+# destinatarios se configuran en .streamlit/secrets.toml, sin tocar código:
+#   NOTIFY_MODE = "prueba"      -> todo va a NOTIFY_TEST_TO (asunto con [PRUEBA])
+#   NOTIFY_MODE = "produccion"  -> va a la Jefatura de la carrera (+ NOTIFY_CC)
+
+def _secretos_dict() -> dict:
+    try:
+        return dict(st.secrets)
+    except Exception:
+        return {}
+
+def correos_jefatura_por_carrera(carreras) -> list:
+    """Correo de la Jefatura de cada carrera afectada (según CARRERA_POR_CORREO)."""
+    inverso = {normalizar_texto_clave(v): k for k, v in CARRERA_POR_CORREO.items()}
+    return sorted({inverso[normalizar_texto_clave(c)] for c in carreras if normalizar_texto_clave(c) in inverso})
+
+def enviar_aviso_correo(asunto: str, lineas: list, carreras) -> tuple:
+    """
+    Envía un aviso a la Jefatura de la(s) carrera(s) afectada(s) (+ copias NOTIFY_CC).
+    Nunca interrumpe la app: devuelve (ok, mensaje) y el registro ya quedó guardado.
+    El correo no incluye RUT ni documentos adjuntos, solo un resumen.
+    """
+    return enviar_aviso(_secretos_dict(), asunto, lineas, correos_jefatura_por_carrera(carreras))
+
+def render_aviso_correo():
+    """Muestra bajo la confirmación si el correo salió o falló."""
+    aviso = st.session_state.get("aviso_correo")
+    if not aviso:
+        return
+    clase = "ucn-strip-ok" if aviso["ok"] else "ucn-strip-warn"
+    icono = "✉️" if aviso["ok"] else "⚠️"
+    st.markdown(f'<div class="{clase}">{icono} {esc(aviso["mensaje"])}</div>', unsafe_allow_html=True)
+
+# ==============================================================================
+# RESPALDOS EN SUPABASE STORAGE (bucket privado)
+# ==============================================================================
+# El archivo se guarda en Storage y su ruta en hechos_justificacion.ruta_archivo.
+# La Jefatura/Secretaría lo abren con un enlace firmado que caduca en 1 hora.
+BUCKET_RESPALDOS = "respaldos"      # se puede cambiar con SUPABASE_BUCKET en los secretos
+MAX_RESPALDO_MB = 5
+TIPOS_RESPALDO = {"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg"}
+
+def _bucket_respaldos() -> str:
+    try:
+        return str(st.secrets.get("SUPABASE_BUCKET") or BUCKET_RESPALDOS)
+    except Exception:
+        return BUCKET_RESPALDOS
+
+def _nombre_archivo_seguro(nombre: str) -> str:
+    """Quita tildes, espacios y símbolos: las rutas de Storage deben ser ASCII simple."""
+    base = unicodedata.normalize("NFKD", str(nombre)).encode("ascii", "ignore").decode("ascii")
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._") or "respaldo"
+    return base[-80:]
+
+def subir_respaldo(archivo, numero_solicitud) -> tuple:
+    """Sube el respaldo a Storage. Devuelve (ruta, None) o (None, motivo legible)."""
+    nombre = str(archivo.name)
+    ext = nombre.rsplit(".", 1)[-1].lower() if "." in nombre else ""
+    if ext not in TIPOS_RESPALDO:
+        return None, "El respaldo debe ser PDF, PNG o JPG."
+    datos = archivo.getvalue()
+    if len(datos) > MAX_RESPALDO_MB * 1024 * 1024:
+        return None, f"El respaldo pesa {len(datos) / 1024 / 1024:.1f} MB y el máximo es {MAX_RESPALDO_MB} MB."
+    ruta = f"solicitudes/{numero_solicitud}/{uuid.uuid4().hex[:8]}_{_nombre_archivo_seguro(nombre)}"
+    try:
+        supabase.storage.from_(_bucket_respaldos()).upload(
+            path=ruta, file=datos, file_options={"content-type": TIPOS_RESPALDO[ext]}
+        )
+    except Exception as exc:
+        txt = str(exc).lower()
+        if "bucket not found" in txt or "not_found" in txt:
+            motivo = f"no existe el bucket '{_bucket_respaldos()}' en Supabase Storage (créalo como privado)"
+        elif "row-level security" in txt or "unauthorized" in txt or "403" in txt:
+            motivo = "faltan las políticas (RLS) que permiten subir archivos al bucket"
+        else:
+            motivo = type(exc).__name__
+        return None, f"No se pudo guardar el respaldo en Supabase: {motivo}."
+    return ruta, None
+
+def url_respaldo(ruta, segundos: int = 3600):
+    """Enlace temporal para abrir el respaldo (None si no hay archivo o falla)."""
+    if not ruta:
+        return None
+    try:
+        r = supabase.storage.from_(_bucket_respaldos()).create_signed_url(ruta, segundos)
+        url = r.get("signedURL") or r.get("signedUrl") or r.get("signed_url")
+        if url and url.startswith("/"):
+            url = f"{str(st.secrets['SUPABASE_URL']).rstrip('/')}/storage/v1{url}"
+        st.session_state["error_url_respaldo"] = "" if url else "Supabase no devolvió un enlace."
+        return url
+    except Exception as exc:
+        st.session_state["error_url_respaldo"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+        return None
+
+@st.cache_data(ttl=600, show_spinner=False, max_entries=20)
+def _urls_firmadas(rutas: tuple, bucket: str, segundos: int = 3600) -> dict:
+    """Firma varias rutas con UNA sola llamada a Storage. Devuelve {ruta: url}."""
+    res = supabase.storage.from_(bucket).create_signed_urls(list(rutas), segundos)
+    base = f"{str(st.secrets['SUPABASE_URL']).rstrip('/')}/storage/v1"
+    urls = {}
+    for item in res or []:
+        url = item.get("signedURL") or item.get("signedUrl")
+        ruta = item.get("path")
+        if url and ruta and not item.get("error"):
+            urls[ruta] = base + url if url.startswith("/") else url
+    return urls
+
+def urls_respaldos(rutas) -> dict:
+    """Enlaces temporales para las tablas. Si falla, devuelve {} y deja el motivo en sesión."""
+    rutas = tuple(sorted({r for r in rutas if r}))
+    if not rutas:
+        return {}
+    try:
+        return _urls_firmadas(rutas, _bucket_respaldos())
+    except Exception as exc:
+        st.session_state["error_url_respaldo"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+        return {}
+
+def enlace_respaldo_html(url, texto: str) -> str:
+    return (f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer" '
+            f'class="ucn-file-link" style="text-decoration:underline;">{esc(texto)}</a>')
+
+@st.cache_data(ttl=600, show_spinner=False, max_entries=20)
+def _descargar_respaldo(ruta: str, bucket: str):
+    return supabase.storage.from_(bucket).download(ruta)
+
+AVISO_COLUMNA_RUTA = (
+    "La tabla hechos_justificacion no tiene la columna ruta_archivo, por eso no se pueden mostrar los respaldos. "
+    "Ejecuta en Supabase (SQL Editor): alter table public.hechos_justificacion add column if not exists ruta_archivo text;"
+)
+
+def render_respaldo(ruta, nombre: str = "", tipo: str = ""):
+    """Vista previa del respaldo dentro de la app (imágenes y PDF) + botón para abrirlo aparte."""
+    if not st.session_state.get("col_ruta_ok", True):
+        st.warning(AVISO_COLUMNA_RUTA)
+        return
+    if not ruta:
+        if tipo != "Carga masiva":
+            st.caption("Esta solicitud no tiene archivo guardado en la nube (se registró antes de activar el almacenamiento).")
+        return
+    ext = str(ruta).rsplit(".", 1)[-1].lower()
+    etiqueta = nombre or str(ruta).rsplit("/", 1)[-1]
+    url = url_respaldo(ruta)
+    with st.expander(f"📎 Ver respaldo · {etiqueta}", expanded=False):
+        try:
+            if ext in ("png", "jpg", "jpeg"):
+                st.image(_descargar_respaldo(ruta, _bucket_respaldos()))
+            elif ext == "pdf":
+                mostrado = False
+                if hasattr(st, "pdf"):  # Streamlit >= 1.49 con `pip install streamlit[pdf]`
+                    try:
+                        st.pdf(_descargar_respaldo(ruta, _bucket_respaldos()), height=600)
+                        mostrado = True
+                    except Exception:
+                        mostrado = False
+                if not mostrado and url:
+                    components.iframe(url, height=600, scrolling=True)
+        except Exception as exc:
+            st.warning(f"No se pudo cargar la vista previa ({type(exc).__name__}: {str(exc)[:150]}). Prueba el botón para abrir el archivo.")
+        if url:
+            st.link_button("Abrir en una pestaña nueva", url)
+        else:
+            st.warning(
+                "No se pudo generar el enlace del archivo. Revisa que el bucket exista y tenga la política de lectura. "
+                + (st.session_state.get("error_url_respaldo") or "")
+            )
+
+# ==============================================================================
 # COMPONENTES DE LAYOUT REUTILIZABLES
 # ==============================================================================
 def brand_logos_html() -> str:
@@ -1246,6 +1783,7 @@ def render_eciem_nav_pills(total_sol: int = 0, en_proc: int = 0):
 
     if rol == "Secretaría":
         c1, c2, c3, c4, c5 = st.columns([1.15, 1.75, 2.05, 1.65, 1.70], gap="small")
+        c1.markdown('<span class="ucn-nav-marker"></span>', unsafe_allow_html=True)
         if c1.button("🏠 Inicio", type="primary" if pag == "Inicio" else "secondary", use_container_width=True, key="pill_ini"):
             st.session_state.pagina = "Inicio"
             st.rerun()
@@ -1266,6 +1804,7 @@ def render_eciem_nav_pills(total_sol: int = 0, en_proc: int = 0):
             st.rerun()
     elif rol == "Jefatura de Carrera":
         c1, c2, c3, _ = st.columns([1.2, 2.2, 1.8, 4.8], gap="small")
+        c1.markdown('<span class="ucn-nav-marker"></span>', unsafe_allow_html=True)
         if c1.button("🏠 Inicio", type="primary" if pag == "Inicio" else "secondary", use_container_width=True, key="pill_j_ini"):
             st.session_state.pagina = "Inicio"
             st.rerun()
@@ -1294,12 +1833,14 @@ defaults = {
     "rep_filtros": {"periodo": periodo_vigente_actual(), "carrera": "Todas", "estado": "Aceptado"},
     "filtro_consulta_rut": "",
     "filtro_consulta_estado": "Todos",
+    "filtro_revision_estado": "En proceso",
     "reg_rut_input": "",
     "reg_nombre_est": "",
     "reg_carrera_sel": CARRERAS_OFICIALES[0],
     "ultimo_rut_autodetectado": "",
     "limpiar_form_registro": False,
     "doc_curso_activo": "TODOS",
+    "aviso_correo": None,
 }
 for k, v in defaults.items():
     if k not in st.session_state:
@@ -1642,15 +2183,35 @@ def render_portal_docente():
 
     st.markdown('<div class="ucn-section-title" style="margin-top:8px;">Tus cursos en este período</div>', unsafe_allow_html=True)
 
-    botones_def = [("TODOS", f"📚 Todos mis cursos ({len(df_mis_acc)})")] + [(c["key"], c["label"]) for c in cursos_info]
-    for start in range(0, len(botones_def), 4):
-        fila = botones_def[start : start + 4]
-        cols = st.columns(len(fila), gap="small")
-        for idx_c, (ckey, clabel) in enumerate(fila):
-            activo = st.session_state.doc_curso_activo == ckey
-            if cols[idx_c].button(clabel, type="primary" if activo else "secondary", use_container_width=True, key=f"doc_pill_{per_sel}_{ckey}"):
-                st.session_state.doc_curso_activo = ckey
-                st.rerun()
+    etiquetas_cursos = {c["key"]: c["label"] for c in cursos_info}
+    opciones_lista = [""] + [c["key"] for c in cursos_info]
+    activo_actual = st.session_state.doc_curso_activo
+
+    col_todos, col_lista = st.columns([1, 1], gap="small", vertical_alignment="center")
+    with col_todos:
+        if st.button(
+            f"📚 Todos mis cursos ({len(df_mis_acc)})",
+            type="primary" if activo_actual == "TODOS" else "secondary",
+            use_container_width=True,
+            key=f"doc_pill_{per_sel}_TODOS",
+        ):
+            st.session_state.doc_curso_activo = "TODOS"
+            st.rerun()
+    with col_lista:
+        idx_lista = opciones_lista.index(activo_actual) if activo_actual in opciones_lista else 0
+        sel_curso = st.selectbox(
+            "Mis asignaturas",
+            opciones_lista,
+            index=idx_lista,
+            format_func=lambda k: "Seleccionar asignatura…" if k == "" else etiquetas_cursos[k],
+            label_visibility="collapsed",
+        )
+        if sel_curso != "" and sel_curso != activo_actual:
+            st.session_state.doc_curso_activo = sel_curso
+            st.rerun()
+        elif sel_curso == "" and activo_actual != "TODOS":
+            st.session_state.doc_curso_activo = "TODOS"
+            st.rerun()
 
     st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
@@ -1829,14 +2390,22 @@ def render_inicio():
             Entrega=("fecha_ingreso", "first"),
             Estado=("estado", "first"),
             Respaldo=("nombre_archivo", "first"),
+            Ruta=("ruta_archivo", "first"),
         )
         .sort_values("numero_solicitud", ascending=False)
     )
 
+    urls_resp = urls_respaldos(resumen["Ruta"].tolist())
     filas_html = []
     for _, r in resumen.iterrows():
         fecha_txt = r["Entrega"].strftime("%d/%m/%Y") if r["Entrega"] else ""
         respaldo_txt = r["Respaldo"] or "—"
+        url_fila = urls_resp.get(r["Ruta"])
+        celda_resp = (
+            enlace_respaldo_html(url_fila, f"📄 {respaldo_txt} ↗")
+            if url_fila
+            else f"<span class='ucn-file-link'>📄 {esc(respaldo_txt)}</span>"
+        )
         filas_html.append(
             f"<tr>"
             f"<td><span class='ucn-sol-id'>#{esc(r['numero_solicitud'])}</span></td>"
@@ -1845,7 +2414,7 @@ def render_inicio():
             f"<td>{esc(r['Período'])}</td>"
             f"<td>📅 {esc(fecha_txt)}</td>"
             f"<td>{badge_estado_html(r['Estado'])}</td>"
-            f"<td><span class='ucn-file-link'>📄 {esc(respaldo_txt)}</span></td>"
+            f"<td>{celda_resp}</td>"
             f"</tr>"
         )
 
@@ -1910,6 +2479,7 @@ def render_registrar_solicitud():
             f'<div class="ucn-strip-ok">Solicitud #{esc(info["numero_solicitud"])} registrada correctamente.</div>',
             unsafe_allow_html=True,
         )
+        render_aviso_correo()
 
         filas_det = "".join(
             f"<tr><td>{esc(d['carrera'])}</td>"
@@ -2212,6 +2782,8 @@ def render_registrar_solicitud():
             errores.append("Completa la asignatura e ingresa el paralelo (Ej.: A, B, 1).")
         if not tipo_doc.strip() or archivo_respaldo is None:
             errores.append("Completa el tipo de documento y adjunta un respaldo.")
+        elif archivo_respaldo.size > MAX_RESPALDO_MB * 1024 * 1024:
+            errores.append(f"El respaldo pesa más de {MAX_RESPALDO_MB} MB. Comprímelo o sube una versión más liviana.")
 
         if not errores:
             rut_bd = normalizar_rut(rut_formateado)
@@ -2249,6 +2821,11 @@ def render_registrar_solicitud():
         num_solicitud = obtener_siguiente_numero_solicitud()
         id_funcionario = st.session_state.usuario["id_funcionario"]
 
+        ruta_respaldo, err_subida = subir_respaldo(archivo_respaldo, num_solicitud)
+        if err_subida:
+            st.markdown(f'<div class="ucn-strip-err">{esc(err_subida)}</div>', unsafe_allow_html=True)
+            return
+
         registros = []
         for det in detalles_a_guardar:
             if det.get("docente"):
@@ -2272,11 +2849,38 @@ def render_registrar_solicitud():
                     "cantidad_documentos_adjuntos": 1,
                     "tipo_documento": tipo_doc.strip(),
                     "nombre_archivo": archivo_respaldo.name,
+                    "ruta_archivo": ruta_respaldo,
                     "observacion_revision": f"Solicitud recibida ({fecha_recepcion.strftime('%d/%m/%Y')}).",
                 }
             )
 
-        supabase.table("hechos_justificacion").insert(registros).execute()
+        try:
+            supabase.table("hechos_justificacion").insert(registros).execute()
+        except Exception as exc:
+            if "ruta_archivo" in str(exc):
+                texto = ("Falta la columna ruta_archivo en la tabla hechos_justificacion. Ejecuta en Supabase (SQL Editor): "
+                         "alter table hechos_justificacion add column if not exists ruta_archivo text;")
+            else:
+                texto = f"No se pudo guardar la solicitud ({type(exc).__name__})."
+            st.markdown(f'<div class="ucn-strip-err">{esc(texto)}</div>', unsafe_allow_html=True)
+            return
+
+        lineas_mail = [
+            f"Se registró manualmente la solicitud #{num_solicitud}.",
+            f"Estudiante: {nombre_est_input.strip()}",
+            f"Carrera: {carrera_sel}",
+            f"Período: {periodo_sel}",
+            f"Fecha de entrega: {fecha_entrega.strftime('%d/%m/%Y')}",
+            f"Tipo de documento: {tipo_doc.strip()}",
+        ] + [
+            f"• {d['nombre_asignatura']} (Par. {d['paralelo']}) · {d['fecha_inicio'].strftime('%d/%m/%Y')} al {d['fecha_termino'].strftime('%d/%m/%Y')}"
+            for d in detalles_a_guardar
+        ] + [f"Registrada por: {st.session_state.usuario.get('nombre_funcionario', '')}"]
+        ok_mail, msg_mail = enviar_aviso_correo(
+            f"Nueva solicitud de inasistencia #{num_solicitud} · {carrera_sel}", lineas_mail, [carrera_sel]
+        )
+        st.session_state.aviso_correo = {"ok": ok_mail, "mensaje": msg_mail}
+
         st.session_state.detalles_pendientes = []
         st.session_state.limpiar_form_registro = True
         st.session_state.ultima_solicitud_guardada = {
@@ -2361,10 +2965,13 @@ def render_consultar_revisar():
                     st.rerun()
             return
 
+        urls_tabla = urls_respaldos(df_fil["ruta_archivo"].tolist())
         filas_html = []
         for _, r in df_fil.iterrows():
             f_ent = r["fecha_ingreso"].strftime("%d/%m/%Y") if r["fecha_ingreso"] else ""
             rango = formatear_rango_inasistencia(r["fecha_inicio_ausencia"], r["fecha_termino_ausencia"])
+            url_fila = urls_tabla.get(r["ruta_archivo"])
+            celda_resp = enlace_respaldo_html(url_fila, "📎 Ver respaldo ↗") if url_fila else "—"
             filas_html.append(
                 f"<tr>"
                 f"<td><span class='ucn-sol-id'>#{esc(r['numero_solicitud'])}</span></td>"
@@ -2375,6 +2982,7 @@ def render_consultar_revisar():
                 f"<td><strong>{esc(r['paralelo'])}</strong></td>"
                 f"<td>{esc(rango)}</td>"
                 f"<td>{badge_estado_html(r['estado'])}</td>"
+                f"<td>{celda_resp}</td>"
                 f"</tr>"
             )
 
@@ -2385,7 +2993,7 @@ def render_consultar_revisar():
                     <thead>
                         <tr>
                             <th>Solicitud</th><th>Estudiante</th><th>Período</th><th>Entrega</th>
-                            <th>Asignatura</th><th>Paralelo</th><th>Inasistencia</th><th>Estado actual</th>
+                            <th>Asignatura</th><th>Paralelo</th><th>Inasistencia</th><th>Estado actual</th><th>Respaldo</th>
                         </tr>
                     </thead>
                     <tbody>{''.join(filas_html)}</tbody>
@@ -2394,6 +3002,21 @@ def render_consultar_revisar():
             """,
             unsafe_allow_html=True,
         )
+
+        if not st.session_state.get("col_ruta_ok", True):
+            st.warning(AVISO_COLUMNA_RUTA)
+        con_respaldo = df_fil[df_fil["ruta_archivo"] != ""].drop_duplicates("numero_solicitud")
+        if not con_respaldo.empty:
+            st.markdown('<div class="ucn-section-title">Respaldos</div>', unsafe_allow_html=True)
+            nombres_sol = dict(zip(con_respaldo["numero_solicitud"], con_respaldo["nombre_estudiante"]))
+            num_resp = st.selectbox(
+                "Ver respaldo de la solicitud",
+                list(nombres_sol.keys()),
+                format_func=lambda n: f"#{n} — {nombres_sol[n]}",
+                key="sec_resp_sel",
+            )
+            fila_resp = con_respaldo[con_respaldo["numero_solicitud"] == num_resp].iloc[0]
+            render_respaldo(fila_resp["ruta_archivo"], fila_resp["nombre_archivo"])
         return
 
     # ---- VERSIÓN JEFATURA ----
@@ -2408,12 +3031,12 @@ def render_consultar_revisar():
                 placeholder="Ej.: 12.345.678-5",
             )
         with f2:
-            idx_e = lista_estados.index(st.session_state.filtro_consulta_estado) if st.session_state.filtro_consulta_estado in lista_estados else 0
+            idx_e = lista_estados.index(st.session_state.filtro_revision_estado) if st.session_state.filtro_revision_estado in lista_estados else 0
             est_q = st.selectbox("Estado actual", lista_estados, index=idx_e)
 
         if st.button("Buscar", type="primary", use_container_width=True):
             st.session_state.filtro_consulta_rut = rut_q
-            st.session_state.filtro_consulta_estado = est_q
+            st.session_state.filtro_revision_estado = est_q
             st.rerun()
 
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
@@ -2441,7 +3064,7 @@ def render_consultar_revisar():
                 )
                 if st.button("Limpiar filtros", type="secondary"):
                     st.session_state.filtro_consulta_rut = ""
-                    st.session_state.filtro_consulta_estado = "Todos"
+                    st.session_state.filtro_revision_estado = "Todos"
                     st.rerun()
             return
 
@@ -2528,6 +3151,8 @@ def render_consultar_revisar():
                 unsafe_allow_html=True,
             )
 
+            render_respaldo(primera.get("ruta_archivo", ""), primera["nombre_archivo"], primera["tipo_documento"])
+
             observacion = st.text_area(
                 "Observación de la revisión",
                 value=primera["observacion_revision"],
@@ -2588,6 +3213,372 @@ def render_consultar_revisar():
             )
 
 # ==============================================================================
+# LECTURA TOLERANTE DE PLANILLAS (.xlsx / .xlsm / .csv)
+# ==============================================================================
+# Lectura tolerante de planillas de inasistencias (.xlsx / .xlsm / .csv).
+#
+# Estas funciones no dependen de Streamlit ni de Supabase. La app las usa en "Cargar planilla".
+#
+# Qué resuelve frente a una lectura directa con pandas:
+#   * Encabezado que no está en la fila 1 (títulos, filas en blanco, celdas combinadas).
+#   * Nombres de columna con otra escritura: tildes, mayúsculas, espacios dobles,
+#     sinónimos ("RUT alumno", "Desde", "Hasta", "Estado", "Profesor", ...).
+#   * Varias hojas en el mismo libro (se usan todas las que tengan el formato) y
+#     hojas ocultas (se ignoran con aviso).
+#   * RUT leído como número (191234561 o 191234561.0) o con el DV en otra columna.
+#   * Fechas como fecha de Excel, número de serie, texto dd/mm/aaaa, dd-mm-aa,
+#     aaaa-mm-dd o "13 de octubre de 2026".
+#   * Filas vacías, filas de "Total" y errores de fórmula (#N/A, #REF!, ...).
+#   * CSV con separador ; , o tabulación y codificación UTF-8 o ANSI (Windows).
+#   * Reportes de salida generados por el propio sistema, que se reconocen y se
+#     rechazan con un mensaje claro en vez de un error de columnas.
+
+COLUMNAS = {
+    "Rut": ["rut", "rut estudiante", "rut alumno", "rut del estudiante", "run"],
+    "DV": ["dv", "digito verificador", "dig verificador"],
+    "Nombre": ["nombre", "nombre estudiante", "nombre del estudiante", "nombre alumno",
+               "nombre completo", "estudiante", "alumno"],
+    "Asignatura": ["asignatura", "ramo", "curso", "nombre asignatura", "asignatura paralelo"],
+    "Paralelo": ["paralelo", "seccion", "par"],
+    "Docente": ["docente", "profesor", "profesora", "docente responsable", "nombre docente"],
+    "Fecha Entrega": ["fecha entrega", "fecha de entrega", "entrega", "fecha recepcion",
+                      "fecha de recepcion", "fecha ingreso", "fecha de ingreso", "marca temporal"],
+    "Fecha inicio": ["fecha inicio", "fecha de inicio", "fecha inicio ausencia", "inicio", "desde"],
+    "Fecha Termino": ["fecha termino", "fecha de termino", "fecha termino ausencia", "termino",
+                      "fecha fin", "fecha final", "hasta"],
+    "Validación JC": ["validacion jc", "validacion", "validacion jefatura", "estado jc",
+                      "resolucion", "resolucion jc", "estado"],
+    "Fecha Validación": ["fecha validacion", "fecha de validacion", "fecha resolucion",
+                         "fecha de resolucion"],
+}
+OBLIGATORIAS = ["Rut", "Nombre", "Asignatura", "Fecha Entrega", "Fecha inicio", "Fecha Termino"]
+OPCIONALES_AVISO = {
+    "Docente": "no se actualizará la oferta docente",
+    "Validación JC": "todas las filas quedarán «En proceso»",
+    "Fecha Validación": "las filas quedarán sin fecha de resolución",
+}
+ERRORES_FORMULA = {"#n/a", "#ref!", "#value!", "#div/0!", "#name?", "#null!", "#num!", "#error!"}
+MESES = {
+    "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6, "julio": 7,
+    "agosto": 8, "septiembre": 9, "setiembre": 9, "octubre": 10, "noviembre": 11, "diciembre": 12,
+    "ene": 1, "feb": 2, "mar": 3, "abr": 4, "may": 5, "jun": 6, "jul": 7, "ago": 8,
+    "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dic": 12,
+}
+
+
+def normalizar_encabezado(texto) -> str:
+    t = unicodedata.normalize("NFKD", str(texto or "")).encode("ascii", "ignore").decode("ascii")
+    t = re.sub(r"[^a-z0-9]+", " ", t.lower())
+    return re.sub(r"\s+", " ", t).strip()
+
+
+_ALIAS = {}
+for _canon, _lista in COLUMNAS.items():
+    for _prio, _alias in enumerate(_lista):
+        _ALIAS.setdefault(_alias, (_canon, _prio))
+
+
+def limpiar_celda(valor):
+    """Devuelve None para celdas vacías o con error de fórmula; recorta texto."""
+    if valor is None or valor is pd.NaT:
+        return None
+    if isinstance(valor, numbers.Real) and not isinstance(valor, bool) and pd.isna(valor):
+        return None
+    if isinstance(valor, str):
+        t = valor.replace("\xa0", " ").replace("​", "")
+        t = re.sub(r"\s+", " ", t).strip()
+        if t == "" or t.lower() in ERRORES_FORMULA:
+            return None
+        return t
+    return valor
+
+
+def texto_celda(valor) -> str:
+    """Texto limpio de una celda; los números enteros pierden el '.0'."""
+    v = limpiar_celda(valor)
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "Sí" if v else "No"
+    if isinstance(v, numbers.Real) and not isinstance(v, bool) and float(v).is_integer():
+        return str(int(v))
+    if isinstance(v, (datetime, date)):
+        return v.strftime("%d/%m/%Y")
+    return str(v).strip()
+
+
+def rut_desde_celdas(rut_valor, dv_valor=None) -> str:
+    """Arma el RUT en texto aunque venga como número o con el DV separado."""
+    rut = texto_celda(rut_valor)
+    dv = texto_celda(dv_valor).upper()
+    if rut and dv and "-" not in rut:
+        rut = f"{rut}-{dv}"
+    return rut
+
+
+def parsear_fecha(valor):
+    """Convierte cualquier representación habitual de fecha a date (o None)."""
+    v = limpiar_celda(valor)
+    if v is None:
+        return None
+    if isinstance(v, pd.Timestamp):
+        return None if pd.isna(v) else v.date()
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    if isinstance(v, numbers.Real) and not isinstance(v, bool):
+        # Número de serie de Excel (1 = 01/01/1900). Rango razonable: 1954–2119.
+        if 20000 <= float(v) <= 80000:
+            return (datetime(1899, 12, 30) + timedelta(days=int(v))).date()
+        v = texto_celda(v)
+    t = str(v).strip().lower()
+    t = re.split(r"[ t](?=\d{1,2}:\d{2})", t)[0].strip()  # quita la hora
+    m = re.fullmatch(r"(\d{4})[/.\-](\d{1,2})[/.\-](\d{1,2})", t)
+    if m:
+        a, me, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    else:
+        m = re.fullmatch(r"(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2}|\d{4})", t)
+        if m:
+            d, me, a = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        else:
+            m = re.fullmatch(r"(\d{1,2})(?:\s+de)?\s+([a-z]+)\.?(?:\s+de)?\s+(\d{4})",
+                             normalizar_encabezado(t))
+            if not m or m.group(2) not in MESES:
+                return None
+            d, me, a = int(m.group(1)), MESES[m.group(2)], int(m.group(3))
+    if a < 100:
+        a += 2000
+    try:
+        f = date(a, me, d)
+    except ValueError:
+        return None
+    return f if 2000 <= f.year <= 2100 else None
+
+
+def mapear_estado(valor):
+    """'Aprobado', 'aceptada', 'SÍ' -> Aceptado; 'rechazada', 'No' -> Rechazado; vacío -> En proceso."""
+    t = normalizar_encabezado(texto_celda(valor))
+    if t == "":
+        return "En proceso"
+    if t in ("no", "x") or t.startswith(("rechaz", "deneg", "no valid", "no aprob", "no acept",
+                                          "no justific", "invalid", "anulad")):
+        return "Rechazado"
+    if t in ("si", "ok", "1", "true", "verdadero") or t.startswith(("aprob", "acept", "valid", "justific")):
+        return "Aceptado"
+    if t.startswith(("en proceso", "proceso", "pendiente", "en revision", "revision", "en espera",
+                     "espera", "falta", "en tramite", "tramite")):
+        return "En proceso"
+    return None
+
+
+# ------------------------------------------------------------------------------
+# Detección de encabezado
+# ------------------------------------------------------------------------------
+def _mapear_encabezados(fila):
+    """Devuelve {canónico: índice de columna} usando el sinónimo de mayor prioridad."""
+    elegido = {}
+    for i, celda in enumerate(fila):
+        clave = normalizar_encabezado(celda)
+        if clave in _ALIAS:
+            canon, prio = _ALIAS[clave]
+            if canon not in elegido or prio < elegido[canon][1]:
+                elegido[canon] = (i, prio)
+    return {c: i for c, (i, _) in elegido.items()}
+
+
+def _es_reporte_del_sistema(filas_previas, mapa) -> bool:
+    """Reconoce el Excel de salida que genera la propia app (título + columnas Solicitud/Días)."""
+    titulo = " ".join(normalizar_encabezado(c) for f in filas_previas[:-1] for c in f if c is not None)
+    if "reporte de inasistencias" in titulo:
+        return True
+    encabezado = {normalizar_encabezado(c) for c in filas_previas[-1] if c is not None}
+    return "Fecha Entrega" not in mapa and bool(encabezado & {"solicitud", "dias"})
+
+
+def _procesar_tabla(nombre_hoja, filas, max_busqueda=30):
+    """Ubica el encabezado en una matriz de celdas y devuelve (registros, info)."""
+    mejor = None
+    for i, fila in enumerate(filas[:max_busqueda]):
+        mapa = _mapear_encabezados(fila)
+        puntaje = sum(1 for c in OBLIGATORIAS if c in mapa)
+        if puntaje >= 3 and (mejor is None or puntaje > mejor[1]):
+            mejor = (i, puntaje, mapa)
+    if mejor is None:
+        return None, {"hoja": nombre_hoja, "faltantes": OBLIGATORIAS, "reporte": False}
+
+    i_enc, _, mapa = mejor
+    if _es_reporte_del_sistema(filas[: i_enc + 1], mapa):
+        return None, {"hoja": nombre_hoja, "faltantes": [], "reporte": True}
+    faltantes = [c for c in OBLIGATORIAS if c not in mapa]
+    if faltantes:
+        return None, {"hoja": nombre_hoja, "faltantes": faltantes, "reporte": False, "fila_encabezado": i_enc + 1}
+
+    registros, descartadas = [], 0
+    claves_minimas = ["Rut", "Nombre", "Asignatura", "Fecha inicio", "Fecha Termino"]
+    for j, fila in enumerate(filas[i_enc + 1:], start=i_enc + 2):
+        def val(canon):
+            idx = mapa.get(canon)
+            return limpiar_celda(fila[idx]) if idx is not None and idx < len(fila) else None
+
+        if all(val(c) is None for c in claves_minimas):
+            if any(limpiar_celda(c) is not None for c in fila):
+                descartadas += 1
+            continue
+        es_total = any(normalizar_encabezado(c) in ("total", "totales", "total general") for c in fila if c)
+        if es_total and (val("Asignatura") is None or val("Fecha inicio") is None):
+            descartadas += 1
+            continue
+        reg = {c: val(c) for c in COLUMNAS}
+        reg["Rut"] = rut_desde_celdas(reg["Rut"], reg.pop("DV"))
+        reg["_hoja"], reg["_fila"] = nombre_hoja, j
+        registros.append(reg)
+    return registros, {"hoja": nombre_hoja, "faltantes": [], "reporte": False, "fila_encabezado": i_enc + 1,
+                       "columnas": sorted(mapa), "descartadas": descartadas}
+
+
+# ------------------------------------------------------------------------------
+# Lectores de archivo
+# ------------------------------------------------------------------------------
+def _hojas_excel(contenido: bytes):
+    wb = load_workbook(io.BytesIO(contenido), data_only=True, read_only=False)
+    for ws in wb.worksheets:
+        filas = [list(r) for r in ws.iter_rows(values_only=True)]
+        yield ws.title, ws.sheet_state != "visible", filas
+
+
+def _filas_csv(contenido: bytes):
+    texto = None
+    for cod in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            texto = contenido.decode(cod)
+            break
+        except UnicodeDecodeError:
+            continue
+    lineas = [l for l in texto.splitlines() if l.strip()][:5] or [""]
+    muestra = "\n".join(lineas)
+    sep = max([";", ",", "\t"], key=lambda s: muestra.count(s))
+    return [list(r) for r in csv.reader(io.StringIO(texto), delimiter=sep)]
+
+
+def leer_planilla(contenido: bytes, nombre_archivo: str) -> dict:
+    """
+    Lee la planilla y devuelve:
+      df      : DataFrame con las columnas canónicas + _hoja y _fila (fila real en Excel)
+      error   : texto si no se pudo usar el archivo (df vacío)
+      avisos  : observaciones no bloqueantes para mostrar al usuario
+      hojas   : hojas efectivamente usadas
+    """
+    nombre = (nombre_archivo or "").lower()
+    avisos, tablas, diagnosticos = [], [], []
+    try:
+        if nombre.endswith(".csv"):
+            fuentes = [("CSV", False, _filas_csv(contenido))]
+        else:
+            fuentes = list(_hojas_excel(contenido))
+    except Exception as exc:
+        return {"df": pd.DataFrame(), "error": f"No se pudo abrir el archivo ({type(exc).__name__}). "
+                "Verifica que sea un .xlsx o .csv válido y que no esté protegido con contraseña.",
+                "avisos": [], "hojas": []}
+
+    for hoja, oculta, filas in fuentes:
+        if oculta:
+            avisos.append(f"Se ignoró la hoja oculta «{hoja}».")
+            continue
+        registros, info = _procesar_tabla(hoja, filas)
+        diagnosticos.append(info)
+        if registros is not None:
+            tablas.append((hoja, registros, info))
+
+    if not tablas:
+        if any(d["reporte"] for d in diagnosticos):
+            return {"df": pd.DataFrame(), "avisos": avisos, "hojas": [], "error":
+                    "Este archivo es un reporte de salida generado por el sistema (no trae Fecha de entrega "
+                    "ni Validación JC por fila). Para incorporar solicitudes usa la plantilla de carga."}
+        parciales = [d for d in diagnosticos if 0 < len(d["faltantes"]) < len(OBLIGATORIAS)]
+        if parciales:
+            d = min(parciales, key=lambda x: len(x["faltantes"]))
+            return {"df": pd.DataFrame(), "avisos": avisos, "hojas": [], "error":
+                    f"Faltan columnas obligatorias en la hoja «{d['hoja']}» (encabezado en la fila "
+                    f"{d.get('fila_encabezado', '?')}): {', '.join(d['faltantes'])}."}
+        return {"df": pd.DataFrame(), "avisos": avisos, "hojas": [], "error":
+                "No se encontró una tabla con las columnas obligatorias "
+                f"({', '.join(OBLIGATORIAS)}) en las primeras 30 filas de ninguna hoja."}
+
+    for d in diagnosticos:
+        if d["reporte"]:
+            avisos.append(f"Se ignoró la hoja «{d['hoja']}» porque es un reporte de salida del sistema.")
+    registros = []
+    for hoja, regs, info in tablas:
+        registros.extend(regs)
+        if info.get("fila_encabezado", 1) > 1:
+            avisos.append(f"Hoja «{hoja}»: el encabezado se detectó en la fila {info['fila_encabezado']}.")
+        if info.get("descartadas"):
+            avisos.append(f"Hoja «{hoja}»: se omitieron {info['descartadas']} fila(s) de totales o notas.")
+    columnas_usadas = set().union(*[set(i["columnas"]) for _, _, i in tablas])
+    for col, efecto in OPCIONALES_AVISO.items():
+        if col not in columnas_usadas:
+            avisos.append(f"No hay columna «{col}»: {efecto}.")
+    if len(tablas) > 1:
+        avisos.append("Se combinaron las hojas: " + ", ".join(f"«{h}»" for h, _, _ in tablas) + ".")
+
+    df = pd.DataFrame(registros, columns=[c for c in COLUMNAS if c != "DV"] + ["_hoja", "_fila"], dtype=object)
+    return {"df": df, "error": None, "avisos": avisos, "hojas": [h for h, _, _ in tablas]}
+
+
+# ------------------------------------------------------------------------------
+# Plantilla de carga descargable
+# ------------------------------------------------------------------------------
+ENCABEZADO_PLANTILLA = ["Rut", "Nombre", "Mail", "Asignatura", "Paralelo", "Docente", "Fecha Entrega",
+                        "Diagnostico", "Fecha inicio", "Fecha Termino", "Validación JC", "Fecha Validación"]
+
+
+def generar_plantilla_carga() -> bytes:
+    """Plantilla .xlsx con el formato de entrada, validaciones y una hoja de instrucciones."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Carga"
+    ws.append(ENCABEZADO_PLANTILLA)
+    ws.append(["19.123.456-1", "Estudiante de ejemplo", "", "Base de Datos", "A", "Nombre Docente",
+               date(2026, 10, 13), "", date(2026, 10, 13), date(2026, 10, 15), "En proceso", None])
+    azul, blanco = PatternFill("solid", fgColor="003A70"), Font(bold=True, color="FFFFFF")
+    for c in ws[1]:
+        c.fill, c.font = azul, blanco
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    anchos = [15, 30, 26, 32, 10, 26, 15, 18, 14, 14, 16, 16]
+    for i, a in enumerate(anchos, start=1):
+        ws.column_dimensions[ws.cell(1, i).column_letter].width = a
+    for col in ("G", "I", "J", "L"):
+        for r in range(2, 502):
+            ws[f"{col}{r}"].number_format = "DD/MM/YYYY"
+    dv = DataValidation(type="list", formula1='"En proceso,Aceptado,Rechazado"', allow_blank=True)
+    dv.error, dv.errorTitle = "Usa En proceso, Aceptado o Rechazado.", "Estado no válido"
+    ws.add_data_validation(dv)
+    dv.add("K2:K501")
+    ws.freeze_panes = "A2"
+
+    ins = wb.create_sheet("Instrucciones")
+    texto = [
+        "PLANTILLA DE CARGA · GESTIÓN DE INASISTENCIAS ECIEM UCN",
+        "",
+        "Una fila por asignatura justificada. Si un certificado cubre varias asignaturas, repite la fila.",
+        "Obligatorias: Rut, Nombre, Asignatura, Fecha Entrega, Fecha inicio, Fecha Termino.",
+        "Opcionales: Paralelo (A por defecto), Docente, Validación JC (En proceso por defecto), Fecha Validación.",
+        "Mail y Diagnostico no se cargan al sistema (resguardo de datos sensibles); pueden quedar vacías.",
+        "Fechas: formato fecha de Excel o texto dd/mm/aaaa.",
+        "Validación JC acepta: En proceso / Pendiente, Aceptado / Aprobado / Sí, Rechazado / No.",
+        "El encabezado puede estar más abajo y el libro puede tener varias hojas con este formato.",
+        "Borra la fila de ejemplo antes de cargar.",
+    ]
+    for t in texto:
+        ins.append([t])
+    ins["A1"].font = Font(bold=True, size=13, color="003A70")
+    ins.column_dimensions["A"].width = 110
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+# ==============================================================================
 # PANTALLA 05: CARGAR PLANILLA (AUTO-CARGA DOCENTES Y OFERTA SEMESTRAL + ANTI-DUP)
 # ==============================================================================
 def render_cargar_planilla():
@@ -2613,6 +3604,7 @@ def render_cargar_planilla():
             f'{res["errores"]} fila(s) omitida(s) por error o duplicado.</div>',
             unsafe_allow_html=True,
         )
+        render_aviso_correo()
         with st.container(border=True):
             st.markdown(
                 f"""
@@ -2644,39 +3636,34 @@ def render_cargar_planilla():
         st.markdown('<span class="ucn-solid-card"></span>', unsafe_allow_html=True)
         c1, c2 = st.columns([2.2, 1.0], gap="large")
         with c1:
-            archivo = st.file_uploader("Archivo de entrada (.csv o .xlsx)", type=["csv", "xlsx"])
+            archivo = st.file_uploader("Archivo de entrada (.xlsx, .xlsm o .csv)", type=["xlsx", "xlsm", "csv"])
         with c2:
             periodo_sel = st.selectbox("Período académico", periodos_opc, index=0)
+            st.download_button(
+                "⬇️ Plantilla de carga",
+                data=generar_plantilla_carga(),
+                file_name="plantilla_carga_inasistencias.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="secondary",
+                use_container_width=True,
+                key="dl_plantilla_carga",
+            )
 
     if not archivo:
         return
 
-    try:
-        if archivo.name.endswith(".csv"):
-            raw_bytes = archivo.getvalue()
-            primera_linea = raw_bytes.splitlines()[0].decode("utf-8-sig", errors="ignore")
-            sep_det = ";" if primera_linea.count(";") > primera_linea.count(",") else ","
-            df_raw = pd.read_csv(io.BytesIO(raw_bytes), sep=sep_det)
-        else:
-            df_raw = pd.read_excel(archivo)
-    except Exception as exc:
-        st.markdown(f'<div class="ucn-strip-err">No se pudo leer el archivo: {esc(exc)}</div>', unsafe_allow_html=True)
+    lectura = leer_planilla(archivo.getvalue(), archivo.name)
+    if lectura["error"]:
+        st.markdown(f'<div class="ucn-strip-err">{esc(lectura["error"])}</div>', unsafe_allow_html=True)
         return
-
-    df_raw.columns = [str(c).strip() for c in df_raw.columns]
-    columnas_requeridas = [
-        "Rut", "Nombre", "Asignatura", "Docente",
-        "Fecha Entrega", "Fecha inicio", "Fecha Termino",
-        "Validación JC", "Fecha Validación",
-    ]
-    faltantes = [c for c in columnas_requeridas if c not in df_raw.columns]
-    if faltantes:
-        st.markdown(f'<div class="ucn-strip-err">Faltan columnas obligatorias: {esc(", ".join(faltantes))}</div>', unsafe_allow_html=True)
-        return
+    df_raw = lectura["df"]
+    for aviso in lectura["avisos"]:
+        st.markdown(f'<div class="ucn-strip-info">ℹ️ {esc(aviso)}</div>', unsafe_allow_html=True)
 
     if df_raw.empty:
         st.markdown('<div class="ucn-strip-warn">La planilla seleccionada solo contiene encabezados (0 filas de datos).</div>', unsafe_allow_html=True)
         return
+    varias_hojas = len(lectura["hojas"]) > 1
 
     mapa_est = {normalizar_rut(e["rut"]): e for e in estudiantes}
 
@@ -2692,37 +3679,38 @@ def render_cargar_planilla():
             par_res = "A"
 
         a_low = raw.lower()
+        a_norm = norm_asig(raw)
         candidatos = [a for a in asignaturas if a.get("carrera") == carrera_est] + asignaturas
         for a in candidatos:
-            if a["codigo_asignatura"].strip().lower() == a_low or a["nombre_asignatura"].strip().lower() == a_low:
+            if str(a.get("codigo_asignatura") or "").strip().lower() == a_low or str(a.get("nombre_asignatura") or "").strip().lower() == a_low:
+                return a, par_res
+        for a in candidatos:
+            if norm_asig(a.get("nombre_asignatura")) == a_norm or norm_asig(a.get("codigo_asignatura")) == a_norm:
                 return a, par_res
         return None, par_res
 
-    def mapear_estado(texto_val):
-        if pd.isna(texto_val) or str(texto_val).strip() == "":
-            return "En proceso"
-        t = str(texto_val).strip().lower()
-        if t in ("aprobado", "aceptado", "si", "sí"):
-            return "Aceptado"
-        if t in ("rechazado", "no"):
-            return "Rechazado"
-        if t in ("en proceso", "pendiente"):
-            return "En proceso"
-        return None
+    def norm_asig(txt: str) -> str:
+        t = unicodedata.normalize("NFKD", str(txt or "")).encode("ascii", "ignore").decode("ascii")
+        return re.sub(r"\s+", " ", t).strip().lower()
+
+    def sugerir_asignatura(txt: str) -> str:
+        nombres = {norm_asig(a["nombre_asignatura"]): a["nombre_asignatura"] for a in asignaturas}
+        cercanos = difflib.get_close_matches(norm_asig(txt), list(nombres.keys()), n=1, cutoff=0.6)
+        return f" (¿quisiste decir '{nombres[cercanos[0]]}'?)" if cercanos else " (no existe en dim_asignatura)"
 
     vista_previa = []
     filas_validas = []
     claves_vistas = set()
 
-    for idx, row in df_raw.iterrows():
-        fila_excel = idx + 2
+    for _, row in df_raw.iterrows():
+        fila_excel = f"{row['_hoja']} · {row['_fila']}" if varias_hojas else row["_fila"]
         errores_fila = []
 
-        rut_raw = "" if pd.isna(row["Rut"]) else str(row["Rut"]).strip()
+        rut_raw = texto_celda(row["Rut"])
         rut_norm = normalizar_rut(rut_raw)
         rut_vis = formatear_rut_visual(rut_raw) if rut_raw else ""
-        nom_raw = "" if pd.isna(row["Nombre"]) else str(row["Nombre"]).strip()
-        doc_raw = "" if pd.isna(row["Docente"]) else str(row["Docente"]).strip()
+        nom_raw = texto_celda(row["Nombre"])
+        doc_raw = texto_celda(row["Docente"])
         est_obj = mapa_est.get(rut_norm)
 
         if not rut_raw or not validar_rut_chileno(rut_raw):
@@ -2730,12 +3718,12 @@ def render_cargar_planilla():
         if not nom_raw:
             errores_fila.append("Falta nombre del estudiante")
 
-        asig_raw = "" if pd.isna(row["Asignatura"]) else str(row["Asignatura"]).strip()
-        par_raw = "" if ("Paralelo" not in df_raw.columns or pd.isna(row["Paralelo"])) else str(row["Paralelo"]).strip()
+        asig_raw = texto_celda(row["Asignatura"])
+        par_raw = texto_celda(row["Paralelo"])
         carrera_est = est_obj["nombre_carrera"] if est_obj else ""
         asig_obj, par_final = buscar_asignatura_y_paralelo(asig_raw, carrera_est, par_raw)
         if asig_obj is None:
-            errores_fila.append(f"Asignatura '{asig_raw}' inexistente")
+            errores_fila.append(f"Asignatura '{asig_raw}' inexistente" + sugerir_asignatura(asig_raw))
 
         f_entrega = parsear_fecha_flexible(row["Fecha Entrega"])
         f_ini = parsear_fecha_flexible(row["Fecha inicio"])
@@ -2751,7 +3739,7 @@ def render_cargar_planilla():
 
         estado_txt = mapear_estado(row["Validación JC"])
         if estado_txt is None:
-            errores_fila.append(f"Estado '{row['Validación JC']}' no reconocido")
+            errores_fila.append(f"Estado '{texto_celda(row['Validación JC'])}' no reconocido (usa En proceso, Aceptado o Rechazado)")
         if f_val is not None and f_entrega is not None and f_val < f_entrega:
             errores_fila.append("Fecha Validación anterior a Entrega")
 
@@ -2770,7 +3758,7 @@ def render_cargar_planilla():
 
         val_txt = "Válida" if not errores_fila else "Error: " + "; ".join(errores_fila)
         vista_previa.append(
-            (fila_excel, rut_vis or rut_raw, nom_raw, asig_raw, par_final, doc_raw or "—", row["Fecha inicio"], row["Fecha Termino"], val_txt)
+            (fila_excel, rut_vis or rut_raw, nom_raw, asig_raw, par_final, doc_raw or "—", f_ini.strftime("%d/%m/%Y") if f_ini else texto_celda(row["Fecha inicio"]), f_ter.strftime("%d/%m/%Y") if f_ter else texto_celda(row["Fecha Termino"]), val_txt)
         )
         if not errores_fila:
             filas_validas.append(
@@ -2875,6 +3863,22 @@ def render_cargar_planilla():
             )
 
         supabase.table("hechos_justificacion").insert(registros_insert).execute()
+
+        conteo_carreras = {}
+        for item in filas_validas:
+            conteo_carreras[item["carrera"]] = conteo_carreras.get(item["carrera"], 0) + 1
+        lineas_mail = [
+            f"Se cargó la planilla «{archivo.name}» con información nueva.",
+            f"Período: {periodo_sel}",
+            f"Registros cargados: {n_val} · Solicitudes generadas: {len(mapa_sol)}",
+        ] + [f"• {car}: {n} registro(s)" for car, n in conteo_carreras.items()] + [
+            f"Cargada por: {st.session_state.usuario.get('nombre_funcionario', '')}"
+        ]
+        ok_mail, msg_mail = enviar_aviso_correo(
+            f"Nueva carga de planilla · {n_val} registro(s) · período {periodo_sel}", lineas_mail, list(conteo_carreras.keys())
+        )
+        st.session_state.aviso_correo = {"ok": ok_mail, "mensaje": msg_mail}
+
         st.session_state.ultima_carga_confirmada = {
             "archivo": archivo.name,
             "periodo": periodo_sel,
@@ -2900,28 +3904,29 @@ def render_generar_reporte():
 
     render_topbar("Volver")
 
-    carreras_opc = ["Todas"] + CARRERAS_OFICIALES
+    carrera_usuario = carrera_del_usuario(st.session_state.usuario)
+    subtitulo_rep = (
+        f"Inasistencias justificadas · {carrera_usuario}"
+        if carrera_usuario
+        else "Inasistencias justificadas del período seleccionado."
+    )
     filtros_guardados = st.session_state.rep_filtros
     idx_per = periodos_opc.index(filtros_guardados["periodo"]) if filtros_guardados["periodo"] in periodos_opc else 0
-    idx_car = carreras_opc.index(filtros_guardados.get("carrera", "Todas")) if filtros_guardados.get("carrera", "Todas") in carreras_opc else 0
     idx_est = ESTADOS_OFICIALES.index(filtros_guardados["estado"]) if filtros_guardados["estado"] in ESTADOS_OFICIALES else 1
 
     if not st.session_state.reporte_listo:
-        render_banner("Generar reporte", "Inasistencias justificadas del período seleccionado.")
+        render_banner("Generar reporte", subtitulo_rep)
         render_eciem_nav_pills(total_sol, en_proc)
-        c1, c2, c3 = st.columns(3, gap="medium")
+        c1, c2, _ = st.columns(3, gap="medium")
         with c1:
             periodo_sel = st.selectbox("Período académico", periodos_opc, index=idx_per)
         with c2:
-            carrera_sel = st.selectbox("Carrera", carreras_opc, index=idx_car)
-        with c3:
             estado_sel = st.selectbox("Estado actual", ESTADOS_OFICIALES, index=idx_est)
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
     else:
         periodo_sel = filtros_guardados["periodo"]
-        carrera_sel = filtros_guardados.get("carrera", "Todas")
         estado_sel = filtros_guardados["estado"]
-        render_banner("Reporte listo", "Inasistencias justificadas del período seleccionado.")
+        render_banner("Reporte listo", subtitulo_rep)
         render_eciem_nav_pills(total_sol, en_proc)
         st.markdown(
             f'<div class="ucn-strip-ok">📊 inasistencias_{esc(periodo_sel)}.xlsx · Listo para descargar</div>',
@@ -2933,8 +3938,8 @@ def render_generar_reporte():
         return
 
     df_rep = df[(df["periodo"] == periodo_sel) & (df["estado"] == estado_sel)].copy()
-    if carrera_sel != "Todas":
-        df_rep = df_rep[df_rep["carrera_asignatura"] == carrera_sel]
+    if carrera_usuario:
+        df_rep = df_rep[df_rep["nombre_carrera"].str.strip().str.lower() == carrera_usuario.strip().lower()]
 
     if df_rep.empty:
         st.markdown('<div class="ucn-strip-warn">No existen registros para los filtros seleccionados.</div>', unsafe_allow_html=True)
@@ -2989,7 +3994,7 @@ def render_generar_reporte():
             "Solicitud": df_rep["numero_solicitud"],
             "Estudiante": df_rep["nombre_estudiante"],
             "RUT": df_rep["rut_estudiante"],
-            "Carrera": df_rep["carrera_asignatura"],
+            "Carrera": df_rep["nombre_carrera"],
             "Asignatura": df_rep["nombre_asignatura"],
             "Paralelo": df_rep["paralelo"],
             "Desde": df_rep["fecha_inicio_ausencia"].apply(lambda d: d.strftime("%d/%m/%Y")),
@@ -3002,7 +4007,7 @@ def render_generar_reporte():
     xlsx_bytes = generar_excel_institucional(
         df_export,
         f"REPORTE DE INASISTENCIAS · ECIEM UCN (PERÍODO {periodo_sel})",
-        f"Carrera: {carrera_sel}   |   Estado: {estado_sel}   |   Generado el {date.today().strftime('%d/%m/%Y')}",
+        f"Carrera: {carrera_usuario or 'Todas'}   |   Estado: {estado_sel}   |   Generado el {date.today().strftime('%d/%m/%Y')}",
     )
     csv_bytes = df_export.to_csv(index=False, sep=";").encode("utf-8-sig")
 
@@ -3011,7 +4016,6 @@ def render_generar_reporte():
         if b1.button("Preparar reporte", type="primary", use_container_width=True):
             st.session_state.rep_filtros = {
                 "periodo": periodo_sel,
-                "carrera": carrera_sel,
                 "estado": estado_sel,
             }
             st.session_state.reporte_listo = True
