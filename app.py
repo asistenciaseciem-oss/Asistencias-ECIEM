@@ -4183,41 +4183,12 @@ def render_gestion_docentes():
 
         # ---- ACCIONES SOBRE EL DOCENTE SELECCIONADO ----
         st.markdown('<div class="ucn-section-title">Acciones sobre el docente</div>', unsafe_allow_html=True)
-        ca1, ca2, ca3 = st.columns([1.6, 1.6, 1.6], gap="small")
-        with ca1:
-            if st.button("Editar cuenta", key=f"edit_doc_{doc_sel_id}", type="secondary"):
-                st.session_state["edit_doc_id"] = int(doc_sel["id_docente"])
-                st.session_state["edit_doc_nombre"] = doc_sel["nombre_docente"]
-                st.session_state["edit_doc_email"] = doc_sel["email"]
-                st.session_state["edit_doc_activo"] = bool(doc_sel.get("activo", True))
-                st.rerun()
-        with ca2:
-            estado_txt = "Activar" if not bool(doc_sel.get("activo", True)) else "Desactivar"
-            if st.button(f"{estado_txt} cuenta", key=f"toggle_doc_{doc_sel_id}", type="secondary"):
-                nuevo_estado = not bool(doc_sel.get("activo", True))
-                try:
-                    # Si se desactiva, eliminar también las ofertas (ramos) asociadas
-                    if not nuevo_estado:
-                        for o in mis_ofertas:
-                            supabase.table("oferta_docente").delete().eq("id_oferta", int(o["id_oferta"])).execute()
-                    supabase.table("dim_docente").update({"activo": nuevo_estado}).eq("id_docente", int(doc_sel_id)).execute()
-                    st.session_state["msg_ok"] = f"Cuenta {'activada' if nuevo_estado else 'desactivada'} para {doc_sel['nombre_docente']}."
-                    st.rerun()
-                except Exception as exc:
-                    st.session_state["msg_err"] = f"No se pudo cambiar estado ({type(exc).__name__})."
-                    st.rerun()
-        with ca3:
-            if st.button("Desactivar TODOS los docentes", key="toggle_all_doc", type="secondary"):
-                try:
-                    # Eliminar todas las ofertas de todos los docentes
-                    for o in ofertas:
-                        supabase.table("oferta_docente").delete().eq("id_oferta", int(o["id_oferta"])).execute()
-                    supabase.table("dim_docente").update({"activo": False}).execute()
-                    st.session_state["msg_ok"] = "Todos los docentes fueron desactivados y sus asignaturas eliminadas."
-                    st.rerun()
-                except Exception as exc:
-                    st.session_state["msg_err"] = f"No se pudo desactivar todos ({type(exc).__name__})."
-                    st.rerun()
+        if st.button("Editar cuenta", key=f"edit_doc_{doc_sel_id}", type="secondary"):
+            st.session_state["edit_doc_id"] = int(doc_sel["id_docente"])
+            st.session_state["edit_doc_nombre"] = doc_sel["nombre_docente"]
+            st.session_state["edit_doc_email"] = doc_sel["email"]
+            st.session_state["edit_doc_activo"] = bool(doc_sel.get("activo", True))
+            st.rerun()
 
     else:
         st.info("No hay docentes registrados.")
@@ -4248,6 +4219,10 @@ def render_gestion_docentes():
                 nuevo_pass = st.text_input("Nueva contraseña (dejar vacío para no cambiar)", type="password", key="edit_pass", placeholder="••••••")
                 nuevo_activo = st.checkbox("Cuenta activa", value=st.session_state["edit_doc_activo"], key="edit_activo")
 
+            # Inicializar estado de cambios pendientes
+            if f"edit_del_asigs_{ed_id}" not in st.session_state:
+                st.session_state[f"edit_del_asigs_{ed_id}"] = []
+
             # ---- GESTIÓN DE ASIGNATURAS DENTRO DE LA EDICIÓN ----
             mis_ofertas_edit = [o for o in ofertas if int(o["id_docente"]) == int(ed_id)]
             asig_ids_asociadas = {int(o["id_asignatura"]) for o in mis_ofertas_edit}
@@ -4262,12 +4237,10 @@ def render_gestion_docentes():
                     ca1, ca2 = st.columns([4, 1], gap="small")
                     ca1.markdown(f"• {a_nombre} ({a_codigo}) · Par. {o.get('paralelo', 'A')}")
                     if ca2.button("Eliminar", key=f"edit_del_asig_{o['id_oferta']}", type="secondary"):
-                        try:
-                            supabase.table("oferta_docente").delete().eq("id_oferta", int(o["id_oferta"])).execute()
-                            st.session_state["msg_ok"] = f"Asignatura eliminada de {st.session_state['edit_doc_nombre']}."
-                            st.rerun()
-                        except Exception as exc:
-                            st.session_state["msg_err"] = f"No se pudo eliminar ({type(exc).__name__})."
+                        del_ids = st.session_state[f"edit_del_asigs_{ed_id}"]
+                        if int(o["id_oferta"]) not in del_ids:
+                            del_ids.append(int(o["id_oferta"]))
+                            st.session_state[f"edit_del_asigs_{ed_id}"] = del_ids
                             st.rerun()
             else:
                 st.caption("Sin asignaturas asociadas.")
@@ -4285,7 +4258,7 @@ def render_gestion_docentes():
                 asig_agregar = []
                 st.caption("Todas las asignaturas ya están asociadas.")
 
-            ecb1, ecb2, _ = st.columns([1.5, 1.5, 7], gap="small")
+            ecb1, ecb2, ecb3, _ = st.columns([1.5, 1.5, 1.5, 7], gap="small")
             if ecb1.button("Guardar cambios", type="primary", key="edit_guardar"):
                 errores = []
                 if not nuevo_nombre.strip():
@@ -4299,13 +4272,25 @@ def render_gestion_docentes():
                         st.markdown(f'<div class="ucn-strip-err">{esc(e)}</div>', unsafe_allow_html=True)
                 else:
                     try:
+                        # 1. Eliminar asignaturas marcadas
+                        del_ids = st.session_state.get(f"edit_del_asigs_{ed_id}", [])
+                        for id_oferta in del_ids:
+                            try:
+                                supabase.table("oferta_docente").delete().eq("id_oferta", int(id_oferta)).execute()
+                            except Exception as exc:
+                                st.session_state["msg_err"] = f"Error eliminando asignatura ({type(exc).__name__})."
+                                st.rerun()
+                        # Limpiar estado de eliminaciones pendientes
+                        st.session_state[f"edit_del_asigs_{ed_id}"] = []
+
+                        # 2. Actualizar datos del docente
                         upd = {"nombre_docente": nuevo_nombre.strip(), "email": nuevo_email.strip().lower(), "activo": bool(nuevo_activo)}
                         if nuevo_pass.strip():
                             upd["contrasena"] = nuevo_pass
                         supabase.table("dim_docente").update(upd).eq("id_docente", ed_id).execute()
                         st.session_state["msg_ok"] = f"Cuenta de {nuevo_nombre} actualizada."
 
-                        # Agregar asignaturas seleccionadas
+                        # 3. Agregar asignaturas seleccionadas
                         asig_a_agregar = st.session_state.get(f"edit_asig_add_{ed_id}", [])
                         for id_asig in asig_a_agregar:
                             try:
@@ -4324,7 +4309,19 @@ def render_gestion_docentes():
                     except Exception as exc:
                         st.session_state["msg_err"] = f"No se pudo actualizar ({type(exc).__name__})."
                         st.rerun()
-            if ecb2.button("Cancelar", type="secondary", key="edit_cancelar"):
+            if ecb2.button("Eliminar profesor", type="secondary", key="edit_eliminar"):
+                try:
+                    # Eliminar todas las asignaturas asociadas
+                    for o in mis_ofertas_edit:
+                        supabase.table("oferta_docente").delete().eq("id_oferta", int(o["id_oferta"])).execute()
+                    supabase.table("dim_docente").delete().eq("id_docente", int(ed_id)).execute()
+                    st.session_state["msg_ok"] = f"Profesor {st.session_state['edit_doc_nombre']} eliminado."
+                    st.session_state["edit_doc_id"] = None
+                    st.rerun()
+                except Exception as exc:
+                    st.session_state["msg_err"] = f"No se pudo eliminar el profesor ({type(exc).__name__})."
+                    st.rerun()
+            if ecb3.button("Cancelar", type="secondary", key="edit_cancelar"):
                 st.session_state["edit_doc_id"] = None
                 st.rerun()
 
