@@ -4130,12 +4130,21 @@ def render_gestion_docentes():
         filas_doc = []
         for d in sorted(docentes, key=lambda x: x["nombre_docente"]):
             mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(d["id_docente"])]
-            n_asig = len(mis_ofertas)
+            nombres_asig = []
+            for o in mis_ofertas:
+                a = next((a for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), None)
+                if a:
+                    nombres_asig.append(a.get("nombre_asignatura", "?"))
+            asig_txt = ", ".join(nombres_asig[:3])
+            if len(nombres_asig) > 3:
+                asig_txt += f" (+{len(nombres_asig) - 3})"
+            if not asig_txt:
+                asig_txt = "—"
             filas_doc.append(
                 f"<tr>"
                 f"<td><strong>{esc(d['nombre_docente'])}</strong></td>"
                 f"<td>{esc(d['email'])}</td>"
-                f"<td>{n_asig} asignatura(s)</td>"
+                f"<td>{asig_txt}</td>"
                 f"<td>{'✓ Activo' if d.get('activo') else '✗ Inactivo'}</td>"
                 f"</tr>"
             )
