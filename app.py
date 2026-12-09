@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 from email import policy as _policy
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
@@ -1448,14 +1449,23 @@ def resolver_destinatarios(cfg: dict, correos_jefatura: list) -> list:
     return list(dict.fromkeys(list(correos_jefatura) + cfg["cc"]))
 
 
-def construir_mensaje(cfg: dict, asunto: str, lineas: list, destinos: list) -> EmailMessage:
+PIE_ESTUDIANTE = ("Mensaje automático de la Escuela de Ciencias Empresariales · UCN Coquimbo. "
+                  "Ante cualquier duda, acércate a la Secretaría de la Escuela.")
+
+
+def _linea_html(linea) -> str:
+    """Escapa la línea y conserva los saltos de línea (p. ej. observaciones de varias líneas)."""
+    return html.escape(str(linea)).replace("\n", "<br>")
+
+
+def construir_mensaje(cfg: dict, asunto: str, lineas: list, destinos: list, pie: str = PIE) -> EmailMessage:
     if cfg["mode"] == "prueba":
         asunto = f"[PRUEBA] {asunto}"
     cuerpo_html = (
         '<div style="font-family:Arial,sans-serif;color:#1E293B;font-size:14px;">'
         f'<h3 style="color:#003A70;margin:0 0 10px 0;">{html.escape(asunto)}</h3>'
-        + "".join(f'<div style="margin:3px 0;">{html.escape(str(l))}</div>' for l in lineas)
-        + f'<p style="color:#64748B;font-size:12px;margin-top:16px;">{html.escape(PIE)}</p></div>'
+        + "".join(f'<div style="margin:3px 0;">{_linea_html(l)}</div>' for l in lineas)
+        + f'<p style="color:#64748B;font-size:12px;margin-top:16px;">{html.escape(pie)}</p></div>'
     )
     # Líneas de encabezado largas: evita un error de Python que borra el espacio
     # al partir asuntos con tildes en varias líneas.
@@ -1465,7 +1475,7 @@ def construir_mensaje(cfg: dict, asunto: str, lineas: list, destinos: list) -> E
     msg["To"] = ", ".join(destinos)
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=(cfg["from"].split("@")[-1] or None))
-    msg.set_content("\n".join(str(l) for l in lineas) + "\n\n" + PIE)
+    msg.set_content("\n".join(str(l) for l in lineas) + "\n\n" + pie)
     msg.add_alternative(cuerpo_html, subtype="html")
     return msg
 
@@ -1556,26 +1566,32 @@ def enviar_notificacion_estudiante(email_estudiante: str, asunto: str, lineas: l
     Envía una notificación por correo al estudiante.
     En modo prueba, redirige a NOTIFY_TEST_TO.
     """
+    email_estudiante = str(email_estudiante or "").strip()
+    if not email_estudiante or not validar_email(email_estudiante):
+        return False, ("No se avisó al estudiante: no tiene un correo válido registrado. "
+                       "Secretaría puede agregarlo en «Consultar solicitudes → Editar solicitud».")
     cfg, motivo = config_desde(_secretos_dict())
     if not cfg:
-        return False, f"No se envió el correo: {motivo}."
+        return False, f"No se envió el correo al estudiante: {motivo}."
     # En modo prueba, todo va a NOTIFY_TEST_TO; en producción va al correo del estudiante.
     destinos = list(dict.fromkeys(cfg["test_to"])) if cfg["mode"] == "prueba" else [email_estudiante]
     if not destinos:
-        return False, "No se envió el correo: no hay destinatarios configurados."
+        return False, "No se envió el correo al estudiante: no hay destinatarios configurados."
     try:
-        enviar(cfg, construir_mensaje(cfg, asunto, lineas, destinos))
+        enviar(cfg, construir_mensaje(cfg, asunto, lineas, destinos, pie=PIE_ESTUDIANTE))
     except Exception as exc:
-        return False, (f"No se pudo enviar el correo ({explicar_error(exc)}).")
+        return False, (f"No se pudo enviar el correo al estudiante ({explicar_error(exc)}).")
     sufijo = " (modo prueba)" if cfg["mode"] == "prueba" else ""
-    return True, f"Correo enviado a {', '.join(destinos)}{sufijo}."
+    return True, f"Correo enviado al estudiante: {', '.join(destinos)}{sufijo}."
 
 
 def render_aviso_correo_estudiante():
-    """Muestra debajo de la resolución si el correo al estudiante salió o falló."""
-    aviso = st.session_state.get("aviso_correo_estudiante")
+    """Muestra el resultado de la última resolución y si el correo al estudiante salió o falló."""
+    aviso = st.session_state.pop("aviso_correo_estudiante", None)  # se muestra una sola vez
     if not aviso:
         return
+    if aviso.get("estado_msg"):
+        st.markdown(f'<div class="ucn-strip-ok">✓ {esc(aviso["estado_msg"])}</div>', unsafe_allow_html=True)
     clase = "ucn-strip-ok" if aviso["ok"] else "ucn-strip-warn"
     icono = "✉️" if aviso["ok"] else "⚠️"
     st.markdown(f'<div class="{clase}">{icono} {esc(aviso["mensaje"])}</div>', unsafe_allow_html=True)
@@ -1673,24 +1689,152 @@ def enlace_respaldo_html(url, texto: str) -> str:
 def _descargar_respaldo(ruta: str, bucket: str):
     return supabase.storage.from_(bucket).download(ruta)
 
-AVISO_COLUMNA_RUTA = (
-    "La tabla hechos_justificacion no tiene la columna ruta_archivo, por eso no se pueden mostrar los respaldos. "
-    "Ejecuta en Supabase (SQL Editor): alter table public.hechos_justificacion add column if not exists ruta_archivo text;"
+AVISO_TABLA_RESPALDOS = (
+    "Falta la tabla respaldo_solicitud en Supabase, por eso no se pueden guardar varios antecedentes por solicitud. "
+    "Ejecuta el script migracion_antecedentes.sql en Supabase (SQL Editor)."
 )
 
-def render_respaldo(ruta, nombre: str = "", tipo: str = ""):
-    """Vista previa del respaldo dentro de la app (imágenes y PDF) + botón para abrirlo aparte."""
-    if not st.session_state.get("col_ruta_ok", True):
-        st.warning(AVISO_COLUMNA_RUTA)
+# ------------------------------------------------------------------------------
+# ANTECEDENTES (0, 1 o más archivos por solicitud) · tabla respaldo_solicitud
+# ------------------------------------------------------------------------------
+# Cada archivo es una fila de respaldo_solicitud (numero_solicitud, nombre_archivo,
+# ruta_archivo, tipo_documento, id_funcionario, fecha_subida). Los respaldos antiguos
+# guardados en hechos_justificacion.ruta_archivo se siguen mostrando.
+TZ_CHILE = ZoneInfo("America/Santiago")
+
+def tabla_respaldos_disponible() -> bool:
+    try:
+        supabase.table("respaldo_solicitud").select("id_respaldo").limit(1).execute()
+        st.session_state["tabla_respaldos_ok"] = True
+        return True
+    except Exception:
+        st.session_state["tabla_respaldos_ok"] = False
+        return False
+
+def cargar_respaldos_por_solicitud(df: pd.DataFrame = None) -> dict:
+    """{numero_solicitud: [respaldo, ...]} con los archivos de la tabla nueva + los antiguos."""
+    mapa = {}
+    try:
+        res = supabase.table("respaldo_solicitud").select("*").order("id_respaldo").execute()
+        st.session_state["tabla_respaldos_ok"] = True
+        for r in res.data or []:
+            if r.get("ruta_archivo"):
+                mapa.setdefault(int(r["numero_solicitud"]), []).append(r)
+    except Exception:
+        st.session_state["tabla_respaldos_ok"] = False
+
+    if df is not None and not df.empty and "ruta_archivo" in df.columns:
+        antiguos = df[df["ruta_archivo"] != ""].drop_duplicates(["numero_solicitud", "ruta_archivo"])
+        for _, r in antiguos.iterrows():
+            lista = mapa.setdefault(int(r["numero_solicitud"]), [])
+            if not any(x["ruta_archivo"] == r["ruta_archivo"] for x in lista):
+                lista.insert(0, {
+                    "id_respaldo": None,
+                    "numero_solicitud": int(r["numero_solicitud"]),
+                    "nombre_archivo": r["nombre_archivo"] or str(r["ruta_archivo"]).rsplit("/", 1)[-1],
+                    "ruta_archivo": r["ruta_archivo"],
+                    "tipo_documento": r["tipo_documento"],
+                    "fecha_subida": None,
+                })
+    return mapa
+
+def validar_archivos_respaldo(archivos) -> list:
+    errores = []
+    for a in archivos or []:
+        nombre = str(a.name)
+        ext = nombre.rsplit(".", 1)[-1].lower() if "." in nombre else ""
+        if ext not in TIPOS_RESPALDO:
+            errores.append(f"«{nombre}» no es PDF, PNG o JPG.")
+        elif a.size > MAX_RESPALDO_MB * 1024 * 1024:
+            errores.append(f"«{nombre}» pesa {a.size / 1024 / 1024:.1f} MB y el máximo es {MAX_RESPALDO_MB} MB.")
+    return errores
+
+def _borrar_de_storage(rutas) -> None:
+    rutas = [r for r in rutas if r]
+    if not rutas:
         return
+    try:
+        supabase.storage.from_(_bucket_respaldos()).remove(rutas)
+    except Exception:
+        pass  # el archivo queda huérfano en Storage, pero no bloquea a la usuaria
+
+def guardar_respaldos(numero_solicitud, archivos, tipo_documento: str, id_funcionario) -> tuple:
+    """Sube cada archivo y lo registra en respaldo_solicitud. Devuelve (guardados, errores)."""
+    guardados, errores = [], []
+    for a in archivos or []:
+        ruta, err = subir_respaldo(a, numero_solicitud)
+        if err:
+            errores.append(f"{a.name}: {err}")
+            continue
+        fila = {
+            "numero_solicitud": int(numero_solicitud),
+            "nombre_archivo": str(a.name),
+            "ruta_archivo": ruta,
+            "tipo_documento": (tipo_documento or "").strip(),
+            "id_funcionario": int(id_funcionario) if id_funcionario is not None else None,
+        }
+        try:
+            supabase.table("respaldo_solicitud").insert(fila).execute()
+            guardados.append(fila)
+        except Exception as exc:
+            _borrar_de_storage([ruta])
+            errores.append(f"{a.name}: no se pudo registrar en la base ({type(exc).__name__}).")
+    return guardados, errores
+
+def eliminar_respaldo(numero_solicitud, respaldo: dict):
+    """Quita un antecedente (de la tabla nueva o del registro antiguo) y borra el archivo. Devuelve error o None."""
+    ruta = respaldo.get("ruta_archivo")
+    if st.session_state.get("tabla_respaldos_ok", False):
+        try:
+            (supabase.table("respaldo_solicitud").delete()
+             .eq("numero_solicitud", int(numero_solicitud)).eq("ruta_archivo", ruta).execute())
+        except Exception as exc:
+            return f"No se pudo quitar el antecedente ({type(exc).__name__})."
+    if st.session_state.get("col_ruta_ok", False):
+        try:
+            (supabase.table("hechos_justificacion").update({"ruta_archivo": None})
+             .eq("numero_solicitud", int(numero_solicitud)).eq("ruta_archivo", ruta).execute())
+        except Exception:
+            pass
+    _borrar_de_storage([ruta])
+    return None
+
+def actualizar_conteo_respaldos(numero_solicitud, cantidad: int) -> None:
+    try:
+        (supabase.table("hechos_justificacion").update({"cantidad_documentos_adjuntos": int(max(0, cantidad))})
+         .eq("numero_solicitud", int(numero_solicitud)).execute())
+    except Exception:
+        pass
+
+def fecha_subida_txt(valor) -> str:
+    if not valor:
+        return ""
+    try:
+        return datetime.fromisoformat(str(valor).replace("Z", "+00:00")).astimezone(TZ_CHILE).strftime("%d/%m/%Y %H:%M")
+    except Exception:
+        return str(valor)[:10]
+
+def celda_respaldos_html(lista: list, urls: dict, max_items: int = 3) -> str:
+    """Celda de tabla con enlaces a los antecedentes de una solicitud."""
+    if not lista:
+        return "<span style='color:#94A3B8;font-size:12.5px;'>Sin antecedentes</span>"
+    partes = []
+    for r in lista[:max_items]:
+        txt = f"📄 {r.get('nombre_archivo') or 'archivo'}"
+        url = urls.get(r["ruta_archivo"])
+        partes.append(enlace_respaldo_html(url, txt + " ↗") if url else f"<span class='ucn-file-link'>{esc(txt)}</span>")
+    if len(lista) > max_items:
+        partes.append(f"<span style='font-size:12px;color:#64748B;'>+{len(lista) - max_items} más</span>")
+    return "<br>".join(partes)
+
+def render_respaldo(ruta, nombre: str = ""):
+    """Vista previa del respaldo dentro de la app (imágenes y PDF) + botón para abrirlo aparte."""
     if not ruta:
-        if tipo != "Carga masiva":
-            st.caption("Esta solicitud no tiene archivo guardado en la nube (se registró antes de activar el almacenamiento).")
         return
     ext = str(ruta).rsplit(".", 1)[-1].lower()
     etiqueta = nombre or str(ruta).rsplit("/", 1)[-1]
     url = url_respaldo(ruta)
-    with st.expander(f"📎 Ver respaldo · {etiqueta}", expanded=False):
+    with st.expander(f"📎 {etiqueta}", expanded=False):
         try:
             if ext in ("png", "jpg", "jpeg"):
                 st.image(_descargar_respaldo(ruta, _bucket_respaldos()))
@@ -1871,6 +2015,9 @@ defaults = {
     "reg_rut_input": "",
     "reg_nombre_est": "",
     "reg_carrera_sel": CARRERAS_OFICIALES[0],
+    "reg_email_est": "",
+    "reg_uploader_n": 0,
+    "aviso_correo_estudiante": None,
     "ultimo_rut_autodetectado": "",
     "limpiar_form_registro": False,
     "doc_curso_activo": "TODOS",
@@ -2423,23 +2570,18 @@ def render_inicio():
             Período=("periodo", "first"),
             Entrega=("fecha_ingreso", "first"),
             Estado=("estado", "first"),
-            Respaldo=("nombre_archivo", "first"),
-            Ruta=("ruta_archivo", "first"),
         )
         .sort_values("numero_solicitud", ascending=False)
     )
 
-    urls_resp = urls_respaldos(resumen["Ruta"].tolist())
+    respaldos_map = cargar_respaldos_por_solicitud(df)
+    urls_resp = urls_respaldos(
+        [x["ruta_archivo"] for n in resumen["numero_solicitud"] for x in respaldos_map.get(int(n), [])]
+    )
     filas_html = []
     for _, r in resumen.iterrows():
         fecha_txt = r["Entrega"].strftime("%d/%m/%Y") if r["Entrega"] else ""
-        respaldo_txt = r["Respaldo"] or "—"
-        url_fila = urls_resp.get(r["Ruta"])
-        celda_resp = (
-            enlace_respaldo_html(url_fila, f"📄 {respaldo_txt} ↗")
-            if url_fila
-            else f"<span class='ucn-file-link'>📄 {esc(respaldo_txt)}</span>"
-        )
+        celda_resp = celda_respaldos_html(respaldos_map.get(int(r["numero_solicitud"]), []), urls_resp)
         filas_html.append(
             f"<tr>"
             f"<td><span class='ucn-sol-id'>#{esc(r['numero_solicitud'])}</span></td>"
@@ -2459,7 +2601,7 @@ def render_inicio():
                 <thead>
                     <tr>
                         <th>Solicitud</th><th>Estudiante</th><th>Carrera</th><th>Período</th>
-                        <th>Entrega</th><th>Estado actual</th><th>Respaldo</th>
+                        <th>Entrega</th><th>Estado actual</th><th>Antecedentes</th>
                     </tr>
                 </thead>
                 <tbody>{''.join(filas_html)}</tbody>
@@ -2481,6 +2623,7 @@ def on_rut_change_callback(mapa_estudiantes_ref):
         est_existente = mapa_estudiantes_ref.get(rut_bd)
         if est_existente:
             st.session_state["reg_nombre_est"] = est_existente["nombre_estudiante"]
+            st.session_state["reg_email_est"] = est_existente.get("email") or ""
             if est_existente["nombre_carrera"] in CARRERAS_OFICIALES:
                 st.session_state["reg_carrera_sel"] = est_existente["nombre_carrera"]
         st.session_state["ultimo_rut_autodetectado"] = rut_bd
@@ -2493,6 +2636,7 @@ def render_registrar_solicitud():
     if st.session_state.get("limpiar_form_registro"):
         st.session_state["reg_rut_input"] = ""
         st.session_state["reg_nombre_est"] = ""
+        st.session_state["reg_email_est"] = ""
         st.session_state["ultimo_rut_autodetectado"] = ""
         st.session_state["limpiar_form_registro"] = False
 
@@ -2514,6 +2658,12 @@ def render_registrar_solicitud():
             unsafe_allow_html=True,
         )
         render_aviso_correo()
+        for e_resp in info.get("errores_respaldo") or []:
+            st.markdown(
+                f'<div class="ucn-strip-warn">⚠️ Antecedente no guardado · {esc(e_resp)} '
+                f'Puedes añadirlo desde «Consultar solicitudes».</div>',
+                unsafe_allow_html=True,
+            )
 
         filas_det = "".join(
             f"<tr><td>{esc(d['carrera'])}</td>"
@@ -2536,7 +2686,7 @@ def render_registrar_solicitud():
                 </div>
                 <div style="font-size:13.5px;color:#475569;margin-bottom:14px;">
                     Período {esc(info['periodo'])} · Entrega: {esc(info['fecha_entrega'].strftime('%d/%m/%Y'))} ·
-                    {esc(info['nombre_archivo'])} · {len(info['detalles'])} detalle(s)
+                    {esc(info.get('n_antecedentes', 0))} antecedente(s) · {len(info['detalles'])} detalle(s)
                 </div>
                 <div class="ucn-table-wrap" style="margin-bottom:0;">
                     <table class="ucn-table">
@@ -2613,6 +2763,13 @@ def render_registrar_solicitud():
 
         with c_car:
             carrera_sel = st.selectbox("Carrera", CARRERAS_OFICIALES, key="reg_carrera_sel")
+
+        email_est_input = st.text_input(
+            "Correo del estudiante",
+            key="reg_email_est",
+            placeholder="Ej.: camila.rojas@alumnos.ucn.cl",
+            help="Se usa para avisarle cuando Jefatura resuelve o pide antecedentes.",
+        )
 
     st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
@@ -2752,7 +2909,7 @@ def render_registrar_solicitud():
             <div class="ucn-step-header">
                 <span class="ucn-step-num">3</span>
                 <span class="ucn-step-title">Recepción y respaldo documental</span>
-                <span class="ucn-step-sub">Antecedentes adjuntos</span>
+                <span class="ucn-step-sub">0, 1 o más antecedentes · se pueden añadir después</span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -2766,15 +2923,20 @@ def render_registrar_solicitud():
         with m3:
             tipo_doc = st.text_input("Tipo de documento", placeholder="Ej.: Certificado médico")
 
-        archivo_respaldo = st.file_uploader(
-            "Respaldo recibido (PDF o imagen)",
+        archivos_respaldo = st.file_uploader(
+            f"Antecedentes recibidos (PDF o imagen, hasta {MAX_RESPALDO_MB} MB c/u · opcional)",
             type=["pdf", "png", "jpg", "jpeg"],
-        )
-        if archivo_respaldo is not None:
+            accept_multiple_files=True,
+            key=f"reg_archivos_{st.session_state.reg_uploader_n}",
+        ) or []
+        if archivos_respaldo:
             st.markdown(
-                f'<div class="ucn-strip-ok">✓ Respaldo adjuntado ({esc(archivo_respaldo.name)}).</div>',
+                f'<div class="ucn-strip-ok">✓ {len(archivos_respaldo)} antecedente(s) adjuntado(s): '
+                f'{esc(", ".join(a.name for a in archivos_respaldo))}.</div>',
                 unsafe_allow_html=True,
             )
+        else:
+            st.caption("Puedes guardar la solicitud sin antecedentes y añadirlos luego desde «Consultar solicitudes».")
 
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
     bt1, bt2, _ = st.columns([2.2, 1.6, 6.2], gap="small")
@@ -2814,10 +2976,15 @@ def render_registrar_solicitud():
             errores.append("La fecha de término no puede ser anterior al inicio.")
         if not detalles_a_guardar:
             errores.append("Completa la asignatura e ingresa el paralelo (Ej.: A, B, 1).")
-        if not tipo_doc.strip() or archivo_respaldo is None:
-            errores.append("Completa el tipo de documento y adjunta un respaldo.")
-        elif archivo_respaldo.size > MAX_RESPALDO_MB * 1024 * 1024:
-            errores.append(f"El respaldo pesa más de {MAX_RESPALDO_MB} MB. Comprímelo o sube una versión más liviana.")
+        email_est_limpio = email_est_input.strip().lower()
+        if email_est_limpio and not validar_email(email_est_limpio):
+            errores.append("El correo del estudiante no es válido.")
+        if archivos_respaldo:
+            if not tipo_doc.strip():
+                errores.append("Indica el tipo de documento de los antecedentes adjuntos.")
+            errores.extend(validar_archivos_respaldo(archivos_respaldo))
+            if not tabla_respaldos_disponible():
+                errores.append(AVISO_TABLA_RESPALDOS)
 
         if not errores:
             rut_bd = normalizar_rut(rut_formateado)
@@ -2840,25 +3007,21 @@ def render_registrar_solicitud():
 
         rut_bd = normalizar_rut(rut_formateado)
         est_previo = mapa_estudiantes.get(rut_bd)
-        supabase.table("dim_estudiante").upsert(
-            {
-                "rut": rut_bd,
-                "nombre_estudiante": nombre_est_input.strip(),
-                "nombre_carrera": carrera_sel,
-                "anio_ingreso": est_previo["anio_ingreso"] if est_previo else date.today().year,
-                "estado_matricula": est_previo["estado_matricula"] if est_previo else "Alumno Regular",
-            },
-            on_conflict="rut",
-        ).execute()
+        datos_est = {
+            "rut": rut_bd,
+            "nombre_estudiante": nombre_est_input.strip(),
+            "nombre_carrera": carrera_sel,
+            "anio_ingreso": est_previo["anio_ingreso"] if est_previo else date.today().year,
+            "estado_matricula": est_previo["estado_matricula"] if est_previo else "Alumno Regular",
+        }
+        if email_est_limpio:
+            datos_est["email"] = email_est_limpio
+        supabase.table("dim_estudiante").upsert(datos_est, on_conflict="rut").execute()
 
         id_fecha_ingreso = asegurar_fecha_en_dim_tiempo(fecha_entrega)
         num_solicitud = obtener_siguiente_numero_solicitud()
         id_funcionario = st.session_state.usuario["id_funcionario"]
-
-        ruta_respaldo, err_subida = subir_respaldo(archivo_respaldo, num_solicitud)
-        if err_subida:
-            st.markdown(f'<div class="ucn-strip-err">{esc(err_subida)}</div>', unsafe_allow_html=True)
-            return
+        nombres_archivos = ", ".join(a.name for a in archivos_respaldo)[:250]
 
         registros = []
         for det in detalles_a_guardar:
@@ -2880,10 +3043,9 @@ def render_registrar_solicitud():
                     "periodo": periodo_sel,
                     "id_funcionario": id_funcionario,
                     "dias_tramitacion": None,
-                    "cantidad_documentos_adjuntos": 1,
+                    "cantidad_documentos_adjuntos": len(archivos_respaldo),
                     "tipo_documento": tipo_doc.strip(),
-                    "nombre_archivo": archivo_respaldo.name,
-                    "ruta_archivo": ruta_respaldo,
+                    "nombre_archivo": nombres_archivos,
                     "observacion_revision": f"Solicitud recibida ({fecha_recepcion.strftime('%d/%m/%Y')}).",
                 }
             )
@@ -2891,13 +3053,15 @@ def render_registrar_solicitud():
         try:
             supabase.table("hechos_justificacion").insert(registros).execute()
         except Exception as exc:
-            if "ruta_archivo" in str(exc):
-                texto = ("Falta la columna ruta_archivo en la tabla hechos_justificacion. Ejecuta en Supabase (SQL Editor): "
-                         "alter table hechos_justificacion add column if not exists ruta_archivo text;")
-            else:
-                texto = f"No se pudo guardar la solicitud ({type(exc).__name__})."
-            st.markdown(f'<div class="ucn-strip-err">{esc(texto)}</div>', unsafe_allow_html=True)
+            st.markdown(
+                f'<div class="ucn-strip-err">No se pudo guardar la solicitud ({esc(type(exc).__name__)}).</div>',
+                unsafe_allow_html=True,
+            )
             return
+
+        guardados, errores_resp = guardar_respaldos(num_solicitud, archivos_respaldo, tipo_doc, id_funcionario)
+        if len(guardados) != len(archivos_respaldo):
+            actualizar_conteo_respaldos(num_solicitud, len(guardados))
 
         lineas_mail = [
             f"Se registró manualmente la solicitud #{num_solicitud}.",
@@ -2905,7 +3069,8 @@ def render_registrar_solicitud():
             f"Carrera: {carrera_sel}",
             f"Período: {periodo_sel}",
             f"Fecha de entrega: {fecha_entrega.strftime('%d/%m/%Y')}",
-            f"Tipo de documento: {tipo_doc.strip()}",
+            f"Tipo de documento: {tipo_doc.strip() or '—'}",
+            f"Antecedentes adjuntos: {len(guardados)}",
         ] + [
             f"• {d['nombre_asignatura']} (Par. {d['paralelo']}) · {d['fecha_inicio'].strftime('%d/%m/%Y')} al {d['fecha_termino'].strftime('%d/%m/%Y')}"
             for d in detalles_a_guardar
@@ -2917,16 +3082,231 @@ def render_registrar_solicitud():
 
         st.session_state.detalles_pendientes = []
         st.session_state.limpiar_form_registro = True
+        st.session_state.reg_uploader_n += 1
         st.session_state.ultima_solicitud_guardada = {
             "numero_solicitud": num_solicitud,
             "rut_visual": rut_formateado,
             "nombre_estudiante": nombre_est_input.strip(),
             "periodo": periodo_sel,
             "fecha_entrega": fecha_entrega,
-            "nombre_archivo": archivo_respaldo.name,
+            "n_antecedentes": len(guardados),
+            "errores_respaldo": errores_resp,
             "detalles": detalles_a_guardar,
         }
         st.rerun()
+
+# ==============================================================================
+# EDICIÓN DE SOLICITUD Y ANTECEDENTES (SECRETARÍA)
+# ==============================================================================
+def render_editor_solicitud(numero: int, df: pd.DataFrame, respaldos_map: dict):
+    filas = df[df["numero_solicitud"] == numero].sort_values("id_hecho")
+    if filas.empty:
+        return
+    primera = filas.iloc[0]
+    lista_resp = respaldos_map.get(int(numero), [])
+    usuario = st.session_state.usuario
+
+    with st.container(border=True):
+        st.markdown(
+            f"""
+            <span class="ucn-solid-card"></span>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                <div style="font-size:19px;font-weight:700;color:#003A70;">Solicitud #{esc(numero)}</div>
+                <div>{badge_estado_html(primera['estado'])}</div>
+            </div>
+            <div style="font-size:13px;color:#475569;margin-bottom:10px;">
+                {esc(primera['rut_estudiante'])} · Período {esc(primera['periodo'])}
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        msg = st.session_state.pop(f"msg_edit_{numero}", None)
+        if msg:
+            clase = "ucn-strip-ok" if msg.get("ok") else "ucn-strip-warn"
+            st.markdown(f'<div class="{clase}">{esc(msg["texto"])}</div>', unsafe_allow_html=True)
+        if primera["estado"] != "En proceso":
+            st.markdown(
+                '<div class="ucn-strip-info">Esta solicitud ya fue resuelta por Jefatura. '
+                'Puedes corregir datos y antecedentes, pero su estado no cambia.</div>',
+                unsafe_allow_html=True,
+            )
+
+        # ---- DATOS DE LA SOLICITUD ----
+        with st.form(f"form_edit_sol_{numero}", border=False):
+            st.markdown("**Datos del estudiante y la solicitud**")
+            e1, e2, e3 = st.columns([1.4, 1.4, 1.2], gap="small")
+            nombre = e1.text_input("Nombre del estudiante", value=primera["nombre_estudiante"], key=f"ed_nom_{numero}")
+            correo = e2.text_input(
+                "Correo del estudiante",
+                value=primera["email_estudiante"] or "",
+                placeholder="Ej.: camila.rojas@alumnos.ucn.cl",
+                key=f"ed_mail_{numero}",
+            )
+            carreras = list(CARRERAS_OFICIALES)
+            if primera["nombre_carrera"] and primera["nombre_carrera"] not in carreras:
+                carreras.append(primera["nombre_carrera"])
+            carrera = e3.selectbox(
+                "Carrera",
+                carreras,
+                index=carreras.index(primera["nombre_carrera"]) if primera["nombre_carrera"] in carreras else 0,
+                key=f"ed_car_{numero}",
+            )
+            t1, t2 = st.columns(2, gap="small")
+            tipo = t1.text_input("Tipo de documento", value=primera["tipo_documento"], key=f"ed_tipo_{numero}")
+            f_ent = t2.date_input(
+                "Fecha de entrega",
+                value=primera["fecha_ingreso"] or date.today(),
+                format="DD/MM/YYYY",
+                key=f"ed_fent_{numero}",
+            )
+
+            st.markdown("**Asignaturas y fechas de inasistencia**")
+            cambios = []
+            for _, r in filas.iterrows():
+                id_h = int(r["id_hecho"])
+                c1, c2, c3, c4 = st.columns([2.2, 0.7, 1.0, 1.0], gap="small", vertical_alignment="bottom")
+                c1.markdown(f"Nivel {esc(r['semestre'])} · {esc(r['nombre_asignatura'])}")
+                par = c2.text_input("Paralelo", value=r["paralelo"], key=f"ed_par_{id_h}")
+                fi = c3.date_input("Desde", value=r["fecha_inicio_ausencia"], format="DD/MM/YYYY", key=f"ed_fi_{id_h}")
+                ft = c4.date_input("Hasta", value=r["fecha_termino_ausencia"], format="DD/MM/YYYY", key=f"ed_ft_{id_h}")
+                cambios.append((r, par, fi, ft))
+
+            guardar = st.form_submit_button("Guardar cambios", type="primary")
+
+        if guardar:
+            errores = []
+            correo_l = correo.strip().lower()
+            if not nombre.strip():
+                errores.append("Ingresa el nombre del estudiante.")
+            if correo_l and not validar_email(correo_l):
+                errores.append("El correo del estudiante no es válido.")
+            df_otros = df[df["numero_solicitud"] != numero]
+            for r, par, fi, ft in cambios:
+                p = par.strip().upper()
+                if not p:
+                    errores.append(f"Falta el paralelo en {r['nombre_asignatura']}.")
+                elif ft < fi:
+                    errores.append(f"{r['nombre_asignatura']}: la fecha de término es anterior al inicio.")
+                else:
+                    m = verificar_duplicado_o_cruce(df_otros, primera["rut_bd"], r["id_asignatura"], p, fi, ft)
+                    if m:
+                        errores.append(m)
+            if errores:
+                for e_msg in errores:
+                    st.markdown(f'<div class="ucn-strip-err">{esc(e_msg)}</div>', unsafe_allow_html=True)
+            else:
+                ok = True
+                try:
+                    supabase.table("dim_estudiante").update(
+                        {"nombre_estudiante": nombre.strip(), "nombre_carrera": carrera, "email": correo_l or None}
+                    ).eq("rut", primera["rut_bd"]).execute()
+                    id_f = asegurar_fecha_en_dim_tiempo(f_ent)
+                    for r, par, fi, ft in cambios:
+                        supabase.table("hechos_justificacion").update(
+                            {
+                                "paralelo": par.strip().upper(),
+                                "fecha_inicio_ausencia": fi.isoformat(),
+                                "fecha_termino_ausencia": ft.isoformat(),
+                                "tipo_documento": tipo.strip(),
+                                "id_fecha_ingreso": id_f,
+                            }
+                        ).eq("id_hecho", int(r["id_hecho"])).execute()
+                except Exception as exc:
+                    ok = False
+                    st.markdown(
+                        f'<div class="ucn-strip-err">No se pudieron guardar los cambios ({esc(type(exc).__name__)}).</div>',
+                        unsafe_allow_html=True,
+                    )
+                if ok:
+                    st.session_state[f"msg_edit_{numero}"] = {"ok": True, "texto": f"✓ Solicitud #{numero} actualizada."}
+                    st.rerun()
+
+        # ---- ANTECEDENTES ----
+        st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+        st.markdown(f"**Antecedentes ({len(lista_resp)})**")
+        if not st.session_state.get("tabla_respaldos_ok", True):
+            st.warning(AVISO_TABLA_RESPALDOS)
+        if not lista_resp:
+            st.caption("Esta solicitud no tiene antecedentes adjuntos.")
+
+        clave_pend = f"quitar_pend_{numero}"
+        for i, r in enumerate(lista_resp):
+            detalle = " · ".join(
+                x for x in [r.get("nombre_archivo") or "archivo", r.get("tipo_documento") or "", fecha_subida_txt(r.get("fecha_subida"))] if x
+            )
+            c1, c2 = st.columns([5.0, 1.4], gap="small", vertical_alignment="top")
+            with c1:
+                render_respaldo(r["ruta_archivo"], detalle)
+            with c2:
+                if st.session_state.get(clave_pend) == r["ruta_archivo"]:
+                    if st.button("Confirmar", type="primary", use_container_width=True, key=f"q_conf_{numero}_{i}"):
+                        err = eliminar_respaldo(numero, r)
+                        st.session_state.pop(clave_pend, None)
+                        if err:
+                            st.session_state[f"msg_edit_{numero}"] = {"ok": False, "texto": err}
+                        else:
+                            actualizar_conteo_respaldos(numero, len(lista_resp) - 1)
+                            st.session_state[f"msg_edit_{numero}"] = {
+                                "ok": True, "texto": f"✓ Se quitó «{r.get('nombre_archivo')}» de la solicitud #{numero}."
+                            }
+                        st.rerun()
+                    if st.button("No quitar", type="secondary", use_container_width=True, key=f"q_no_{numero}_{i}"):
+                        st.session_state.pop(clave_pend, None)
+                        st.rerun()
+                elif st.button("Quitar", type="secondary", use_container_width=True, key=f"q_{numero}_{i}"):
+                    st.session_state[clave_pend] = r["ruta_archivo"]
+                    st.rerun()
+
+        st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+        st.markdown("**Adjuntar documentos extra**")
+        st.caption("Al subirlos se avisa por correo a la Jefatura de Carrera del estudiante.")
+        n_up = st.session_state.get(f"up_n_{numero}", 0)
+        nuevos = st.file_uploader(
+            f"Archivos (PDF o imagen, hasta {MAX_RESPALDO_MB} MB c/u)",
+            type=["pdf", "png", "jpg", "jpeg"],
+            accept_multiple_files=True,
+            key=f"up_{numero}_{n_up}",
+        ) or []
+        tipo_nuevo = st.text_input(
+            "Tipo de documento de los nuevos archivos",
+            placeholder="Ej.: Certificado médico complementario",
+            key=f"up_tipo_{numero}",
+        )
+        if st.button("Adjuntar y avisar a Jefatura", type="primary", key=f"up_btn_{numero}", disabled=not nuevos):
+            errores = validar_archivos_respaldo(nuevos)
+            if not tipo_nuevo.strip():
+                errores.append("Indica el tipo de documento de los nuevos archivos.")
+            if not tabla_respaldos_disponible():
+                errores.append(AVISO_TABLA_RESPALDOS)
+            if errores:
+                for e_msg in errores:
+                    st.markdown(f'<div class="ucn-strip-err">{esc(e_msg)}</div>', unsafe_allow_html=True)
+            else:
+                guardados, errores_sub = guardar_respaldos(numero, nuevos, tipo_nuevo, usuario["id_funcionario"])
+                actualizar_conteo_respaldos(numero, len(lista_resp) + len(guardados))
+                texto = f"✓ Se añadieron {len(guardados)} antecedente(s) a la solicitud #{numero}."
+                if errores_sub:
+                    texto += " No se pudieron guardar: " + " ".join(errores_sub)
+                if guardados:
+                    lineas_mail = [
+                        f"Secretaría adjuntó {len(guardados)} documento(s) extra a la solicitud #{numero}.",
+                        f"Estudiante: {primera['nombre_estudiante']}",
+                        f"Carrera: {primera['nombre_carrera']}",
+                        f"Período: {primera['periodo']}",
+                        f"Estado actual: {primera['estado']}",
+                    ] + [f"• {g['nombre_archivo']} ({g['tipo_documento']})" for g in guardados] + [
+                        f"Añadidos por: {usuario.get('nombre_funcionario', '')}"
+                    ]
+                    _, msg_mail = enviar_aviso_correo(
+                        f"Documentos extra · Solicitud #{numero} · {primera['nombre_carrera']}",
+                        lineas_mail,
+                        [primera["nombre_carrera"]],
+                    )
+                    texto += f" {msg_mail}"
+                st.session_state[f"msg_edit_{numero}"] = {"ok": not errores_sub, "texto": texto}
+                st.session_state[f"up_n_{numero}"] = n_up + 1  # limpia el selector de archivos
+                st.rerun()
 
 # ==============================================================================
 # PANTALLA 04: CONSULTAR SOLICITUDES / CONSULTAR Y REVISAR
@@ -2935,6 +3315,7 @@ def render_consultar_revisar():
     es_jefatura = st.session_state.usuario["rol"] == "Jefatura de Carrera"
 
     df = cargar_hechos_detallados()
+    respaldos_map = cargar_respaldos_por_solicitud(df)
     total_sol = df["numero_solicitud"].nunique() if not df.empty else 0
     en_proc = df[df["estado"] == "En proceso"]["numero_solicitud"].nunique() if not df.empty else 0
 
@@ -2999,13 +3380,14 @@ def render_consultar_revisar():
                     st.rerun()
             return
 
-        urls_tabla = urls_respaldos(df_fil["ruta_archivo"].tolist())
+        urls_tabla = urls_respaldos(
+            [x["ruta_archivo"] for n in df_fil["numero_solicitud"].unique() for x in respaldos_map.get(int(n), [])]
+        )
         filas_html = []
         for _, r in df_fil.iterrows():
             f_ent = r["fecha_ingreso"].strftime("%d/%m/%Y") if r["fecha_ingreso"] else ""
             rango = formatear_rango_inasistencia(r["fecha_inicio_ausencia"], r["fecha_termino_ausencia"])
-            url_fila = urls_tabla.get(r["ruta_archivo"])
-            celda_resp = enlace_respaldo_html(url_fila, "📎 Ver respaldo ↗") if url_fila else "—"
+            celda_resp = celda_respaldos_html(respaldos_map.get(int(r["numero_solicitud"]), []), urls_tabla, max_items=2)
             filas_html.append(
                 f"<tr>"
                 f"<td><span class='ucn-sol-id'>#{esc(r['numero_solicitud'])}</span></td>"
@@ -3027,7 +3409,7 @@ def render_consultar_revisar():
                     <thead>
                         <tr>
                             <th>Solicitud</th><th>Estudiante</th><th>Período</th><th>Entrega</th>
-                            <th>Asignatura</th><th>Paralelo</th><th>Inasistencia</th><th>Estado actual</th><th>Respaldo</th>
+                            <th>Asignatura</th><th>Paralelo</th><th>Inasistencia</th><th>Estado actual</th><th>Antecedentes</th>
                         </tr>
                     </thead>
                     <tbody>{''.join(filas_html)}</tbody>
@@ -3037,23 +3419,25 @@ def render_consultar_revisar():
             unsafe_allow_html=True,
         )
 
-        if not st.session_state.get("col_ruta_ok", True):
-            st.warning(AVISO_COLUMNA_RUTA)
-        con_respaldo = df_fil[df_fil["ruta_archivo"] != ""].drop_duplicates("numero_solicitud")
-        if not con_respaldo.empty:
-            st.markdown('<div class="ucn-section-title">Respaldos</div>', unsafe_allow_html=True)
-            nombres_sol = dict(zip(con_respaldo["numero_solicitud"], con_respaldo["nombre_estudiante"]))
-            num_resp = st.selectbox(
-                "Ver respaldo de la solicitud",
-                list(nombres_sol.keys()),
-                format_func=lambda n: f"#{n} — {nombres_sol[n]}",
-                key="sec_resp_sel",
-            )
-            fila_resp = con_respaldo[con_respaldo["numero_solicitud"] == num_resp].iloc[0]
-            render_respaldo(fila_resp["ruta_archivo"], fila_resp["nombre_archivo"])
+        st.markdown('<div class="ucn-section-title">Editar solicitud y antecedentes</div>', unsafe_allow_html=True)
+        sols = df_fil.drop_duplicates("numero_solicitud").sort_values("numero_solicitud", ascending=False)
+        info_sol = {
+            int(n): (nom, est) for n, nom, est in zip(sols["numero_solicitud"], sols["nombre_estudiante"], sols["estado"])
+        }
+        num_edit = st.selectbox(
+            "Solicitud a editar",
+            list(info_sol.keys()),
+            format_func=lambda n: (
+                f"#{n} — {info_sol[n][0]} · {info_sol[n][1]} · "
+                f"{len(respaldos_map.get(n, []))} antecedente(s)"
+            ),
+            key="sec_edit_sel",
+        )
+        render_editor_solicitud(int(num_edit), df, respaldos_map)
         return
 
     # ---- VERSIÓN JEFATURA ----
+    render_aviso_correo_estudiante()
     col_izq, col_der = st.columns([5.3, 4.7], gap="large")
 
     with col_izq:
@@ -3123,11 +3507,13 @@ def render_consultar_revisar():
         for _, r in resumen_sol.iterrows():
             f_ent = r["Entrega"].strftime("%d/%m/%Y") if r["Entrega"] else ""
             row_cls = ' class="ucn-row-selected"' if r["numero_solicitud"] == sol_sel else ""
+            n_ant = len(respaldos_map.get(int(r["numero_solicitud"]), []))
             filas_html.append(
                 f"<tr{row_cls}>"
                 f"<td><span class='ucn-sol-id'>#{esc(r['numero_solicitud'])}</span></td>"
                 f"<td><strong>{esc(r['Estudiante'])}</strong></td>"
                 f"<td>📅 {esc(f_ent)}</td>"
+                f"<td>📎 {n_ant}</td>"
                 f"<td>{badge_estado_html(r['Estado'])}</td>"
                 f"</tr>"
             )
@@ -3137,7 +3523,7 @@ def render_consultar_revisar():
             <div class="ucn-table-wrap">
                 <table class="ucn-table">
                     <thead>
-                        <tr><th>Solicitud</th><th>Estudiante</th><th>Entrega</th><th>Estado</th></tr>
+                        <tr><th>Solicitud</th><th>Estudiante</th><th>Entrega</th><th>Antecedentes</th><th>Estado</th></tr>
                     </thead>
                     <tbody>{''.join(filas_html)}</tbody>
                 </table>
@@ -3157,6 +3543,7 @@ def render_consultar_revisar():
         )
         f_ing_txt = primera["fecha_ingreso"].strftime("%d/%m/%Y") if primera["fecha_ingreso"] else "—"
         f_res_txt = primera["fecha_resolucion"].strftime("%d/%m/%Y") if primera["fecha_resolucion"] else f_ing_txt
+        lista_resp = respaldos_map.get(int(sol_sel), [])
 
         with st.container(border=True):
             st.markdown(
@@ -3175,17 +3562,29 @@ def render_consultar_revisar():
                 </div>
                 <div class="ucn-soft-box" style="margin-bottom:12px;">
                     <div class="ucn-soft-box-title" style="font-size:14px;">
-                        📄 {esc(primera['nombre_archivo'] or 'Sin archivo')} · {esc(primera['tipo_documento'] or 'Certificado')}
+                        📎 {len(lista_resp)} antecedente(s) · {esc(primera['tipo_documento'] or 'Sin tipo de documento')}
                     </div>
                     <div class="ucn-soft-box-sub">
-                        Recibido el {esc(f_ing_txt)}
+                        Solicitud recibida el {esc(f_ing_txt)}
                     </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
-            render_respaldo(primera.get("ruta_archivo", ""), primera["nombre_archivo"], primera["tipo_documento"])
+            if not st.session_state.get("tabla_respaldos_ok", True):
+                st.warning(AVISO_TABLA_RESPALDOS)
+            if not lista_resp:
+                st.caption("Esta solicitud no tiene antecedentes adjuntos.")
+            for r_resp in lista_resp:
+                detalle = " · ".join(
+                    x for x in [
+                        r_resp.get("nombre_archivo") or "archivo",
+                        r_resp.get("tipo_documento") or "",
+                        fecha_subida_txt(r_resp.get("fecha_subida")),
+                    ] if x
+                )
+                render_respaldo(r_resp["ruta_archivo"], detalle)
 
             observacion = st.text_area(
                 "Observación de la revisión",
@@ -3229,35 +3628,61 @@ def render_consultar_revisar():
                         }
                     ).eq("numero_solicitud", int(sol_sel)).execute()
 
-                    # Enviar notificación al estudiante al aceptar o rechazar
+                    # Notificación al estudiante: al aceptar, rechazar o pedir antecedentes
                     email_est = primera.get("email_estudiante", "") or ""
-                    if email_est and accion in ("Aceptado", "Rechazado"):
-                        if accion == "Aceptado":
-                            asunto_est = f"Solicitud #{sol_sel} · Aceptada · {primera.get('nombre_carrera', '')}"
-                            lineas_est = [
-                                f"Estudiante: {primera['nombre_estudiante']}",
-                                f"Solicitud #{sol_sel}",
-                                f"Estado: Aceptada ✓",
-                                f"Carrera: {primera.get('nombre_carrera', '')}",
-                                f"Período: {primera.get('periodo', '')}",
-                                f"Motivo: {obs_final}",
-                            ]
-                        else:  # Rechazado
-                            asunto_est = f"Solicitud #{sol_sel} · Rechazada · {primera.get('nombre_carrera', '')}"
-                            lineas_est = [
-                                f"Estudiante: {primera['nombre_estudiante']}",
-                                f"Solicitud #{sol_sel}",
-                                f"Estado: Rechazada ✗",
-                                f"Carrera: {primera.get('nombre_carrera', '')}",
-                                f"Período: {primera.get('periodo', '')}",
-                                f"Motivo: {observacion.strip()}",
-                            ]
-                        ok_est, msg_est = enviar_notificacion_estudiante(email_est, asunto_est, lineas_est)
-                        st.session_state["aviso_correo_estudiante"] = {"ok": ok_est, "mensaje": msg_est}
+                    asignaturas_txt = [
+                        f"• Nivel {r['semestre']} · {r['nombre_asignatura']} (Par. {r['paralelo']}) · "
+                        f"{formatear_rango_inasistencia(r['fecha_inicio_ausencia'], r['fecha_termino_ausencia'])}"
+                        for _, r in filas_sol.iterrows()
+                    ]
+                    if accion == "En proceso":
+                        asunto_est = f"Solicitud #{sol_sel} · Se requieren antecedentes adicionales"
+                        lineas_est = [
+                            f"Hola {primera['nombre_estudiante']}:",
+                            f"La Jefatura de Carrera revisó tu solicitud de justificación #{sol_sel} "
+                            "y necesita antecedentes adicionales para poder resolverla.",
+                            "",
+                            "Detalle de lo solicitado por Jefatura:",
+                            observacion.strip(),
+                            "",
+                            "Asignaturas incluidas en la solicitud:",
+                            *asignaturas_txt,
+                            "",
+                            f"Entrega los antecedentes en la Secretaría de la Escuela indicando el número de solicitud #{sol_sel}. "
+                            "La solicitud seguirá «En proceso» hasta que se revisen.",
+                        ]
+                    elif accion == "Aceptado":
+                        asunto_est = f"Solicitud #{sol_sel} · Aceptada · {primera.get('nombre_carrera', '')}"
+                        lineas_est = [
+                            f"Estudiante: {primera['nombre_estudiante']}",
+                            f"Solicitud #{sol_sel}",
+                            f"Estado: Aceptada ✓",
+                            f"Carrera: {primera.get('nombre_carrera', '')}",
+                            f"Período: {primera.get('periodo', '')}",
+                            f"Motivo: {obs_final}",
+                        ]
+                    else:  # Rechazado
+                        asunto_est = f"Solicitud #{sol_sel} · Rechazada · {primera.get('nombre_carrera', '')}"
+                        lineas_est = [
+                            f"Estudiante: {primera['nombre_estudiante']}",
+                            f"Solicitud #{sol_sel}",
+                            f"Estado: Rechazada ✗",
+                            f"Carrera: {primera.get('nombre_carrera', '')}",
+                            f"Período: {primera.get('periodo', '')}",
+                            f"Motivo: {observacion.strip()}",
+                        ]
+                    ok_est, msg_est = enviar_notificacion_estudiante(email_est, asunto_est, lineas_est)
+                    estado_msg = (
+                        f"Solicitud #{sol_sel}: se pidieron antecedentes al estudiante."
+                        if accion == "En proceso"
+                        else f"Solicitud #{sol_sel} marcada como {accion}."
+                    )
+                    st.session_state["aviso_correo_estudiante"] = {
+                        "ok": ok_est, "mensaje": msg_est, "numero": int(sol_sel), "estado_msg": estado_msg,
+                    }
 
                     st.rerun()
 
-            render_aviso_correo_estudiante()
 
             st.markdown(
                 f"""
@@ -3918,7 +4343,7 @@ def render_cargar_planilla():
                     "periodo": periodo_sel,
                     "id_funcionario": id_func,
                     "dias_tramitacion": dias_tram,
-                    "cantidad_documentos_adjuntos": 1,
+                    "cantidad_documentos_adjuntos": 0,  # los antecedentes se añaden después
                     "tipo_documento": "Carga masiva",
                     "nombre_archivo": archivo.name,
                     "observacion_revision": "Importado desde planilla.",
@@ -4052,6 +4477,13 @@ def render_generar_reporte():
         unsafe_allow_html=True,
     )
 
+    # Docente de cada curso (período + asignatura + paralelo) según la oferta docente
+    docente_por_curso = {
+        (str(o["periodo"]), int(o["id_asignatura"]), str(o["paralelo"]).strip().upper()):
+            (o.get("dim_docente") or {}).get("nombre_docente") or "Sin docente asignado"
+        for o in ofertas
+    }
+
     df_export = pd.DataFrame(
         {
             "Solicitud": df_rep["numero_solicitud"],
@@ -4059,7 +4491,12 @@ def render_generar_reporte():
             "RUT": df_rep["rut_estudiante"],
             "Carrera": df_rep["nombre_carrera"],
             "Asignatura": df_rep["nombre_asignatura"],
-            "Paralelo": df_rep["paralelo"],
+            "Docente": df_rep.apply(
+                lambda r: docente_por_curso.get(
+                    (str(r["periodo"]), int(r["id_asignatura"]), str(r["paralelo"]).strip().upper()), "Sin docente asignado"
+                ),
+                axis=1,
+            ),
             "Desde": df_rep["fecha_inicio_ausencia"].apply(lambda d: d.strftime("%d/%m/%Y")),
             "Hasta": df_rep["fecha_termino_ausencia"].apply(lambda d: d.strftime("%d/%m/%Y")),
             "Días": df_rep["dias_ausencia"],
@@ -4127,6 +4564,50 @@ def render_gestion_docentes():
     # ---- LISTADO DE DOCENTES (TABLA) ----
     st.markdown('<div class="ucn-section-title">Docentes registrados</div>', unsafe_allow_html=True)
     if docentes:
+        n_act = sum(1 for d in docentes if d.get("activo"))
+        n_inact = len(docentes) - n_act
+        msg_masivo = st.session_state.pop("msg_docentes_masivo", None)
+        if msg_masivo:
+            clase = "ucn-strip-ok" if msg_masivo["ok"] else "ucn-strip-err"
+            st.markdown(f'<div class="{clase}">{esc(msg_masivo["texto"])}</div>', unsafe_allow_html=True)
+
+        pendiente = st.session_state.get("docentes_masivo_pend")  # True = activar, False = desactivar
+        if pendiente is None:
+            ma1, ma2, ma3 = st.columns([1.6, 1.6, 4.0], gap="small", vertical_alignment="center")
+            if ma1.button(f"✓ Activar todos ({n_inact})", type="secondary", use_container_width=True,
+                          key="doc_activar_todos", disabled=n_inact == 0):
+                st.session_state["docentes_masivo_pend"] = True
+                st.rerun()
+            if ma2.button(f"✗ Desactivar todos ({n_act})", type="secondary", use_container_width=True,
+                          key="doc_desactivar_todos", disabled=n_act == 0):
+                st.session_state["docentes_masivo_pend"] = False
+                st.rerun()
+            ma3.caption(f"{n_act} activo(s) · {n_inact} inactivo(s)")
+        else:
+            accion_txt = "activar" if pendiente else "desactivar"
+            aviso_extra = "" if pendiente else " Ningún docente podrá iniciar sesión hasta que se reactive su cuenta."
+            st.markdown(
+                f'<div class="ucn-strip-warn">¿Confirmas {accion_txt} a los {len(docentes)} docentes?{aviso_extra}</div>',
+                unsafe_allow_html=True,
+            )
+            cf1, cf2, _ = st.columns([1.6, 1.2, 4.4], gap="small")
+            if cf1.button(f"Sí, {accion_txt} todos", type="primary", use_container_width=True, key="doc_masivo_si"):
+                try:
+                    supabase.table("dim_docente").update({"activo": bool(pendiente)}).gt("id_docente", 0).execute()
+                    st.session_state["msg_docentes_masivo"] = {
+                        "ok": True,
+                        "texto": f"✓ Todos los docentes quedaron {'activos' if pendiente else 'inactivos'}.",
+                    }
+                except Exception as exc:
+                    st.session_state["msg_docentes_masivo"] = {
+                        "ok": False, "texto": f"No se pudo actualizar a los docentes ({type(exc).__name__}).",
+                    }
+                st.session_state.pop("docentes_masivo_pend", None)
+                st.rerun()
+            if cf2.button("Cancelar", type="secondary", use_container_width=True, key="doc_masivo_no"):
+                st.session_state.pop("docentes_masivo_pend", None)
+                st.rerun()
+
         filas_doc = []
         for d in sorted(docentes, key=lambda x: x["nombre_docente"]):
             mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(d["id_docente"])]
