@@ -4124,10 +4124,39 @@ def render_gestion_docentes():
     render_banner("Crear cuenta de docente", "Asigna credenciales de acceso y vincula al profesor con sus asignaturas.")
     render_eciem_nav_pills(total_sol, en_proc)
 
-    # ---- LISTADO Y SELECCIÓN DE DOCENTE ----
+    # ---- LISTADO DE DOCENTES (TABLA) ----
     st.markdown('<div class="ucn-section-title">Docentes registrados</div>', unsafe_allow_html=True)
     if docentes:
-        opciones_doc = {int(d["id_docente"]): f"{d['nombre_docente']} · {d['email']} ({'Activo' if d.get('activo') else 'Inactivo'})" for d in docentes}
+        filas_doc = []
+        for d in sorted(docentes, key=lambda x: x["nombre_docente"]):
+            mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(d["id_docente"])]
+            n_asig = len(mis_ofertas)
+            filas_doc.append(
+                f"<tr>"
+                f"<td><strong>{esc(d['nombre_docente'])}</strong></td>"
+                f"<td>{esc(d['email'])}</td>"
+                f"<td>{n_asig} asignatura(s)</td>"
+                f"<td>{'✓ Activo' if d.get('activo') else '✗ Inactivo'}</td>"
+                f"</tr>"
+            )
+        st.markdown(
+            f"""
+            <div class="ucn-table-wrap">
+                <table class="ucn-table">
+                    <thead>
+                        <tr><th>Nombre</th><th>Correo</th><th>Asignaturas</th><th>Estado</th></tr>
+                    </thead>
+                    <tbody>{''.join(filas_doc)}</tbody>
+                </table>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+
+        # ---- SELECTOR DE DOCENTE PARA MODIFICAR ----
+        st.markdown('<div class="ucn-section-title">Seleccionar docente para editar</div>', unsafe_allow_html=True)
+        opciones_doc = {int(d["id_docente"]): f"{d['nombre_docente']} · {d['email']}" for d in docentes}
         doc_sel_id = st.selectbox(
             "Seleccionar docente",
             options=list(opciones_doc.keys()),
