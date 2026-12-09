@@ -1,0 +1,21 @@
+# Claves de Supabase y secretos de Streamlit (nunca subirlos a GitHub)
+.streamlit/secrets.toml
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Entornos virtuales
+venv/
+.venv/
+env/
+
+# Sistemas operativos
+.DS_Store
+Thumbs.db
+
+# Datos y reportes locales (no subir al repositorio)
+inasistencias_2026-2.xlsx
+Informes y entregas/
