@@ -3968,6 +3968,7 @@ COLUMNAS = {
     "DV": ["dv", "digito verificador", "dig verificador"],
     "Mail": ["mail", "email", "e mail", "correo", "correo electronico", "correo estudiante",
              "mail estudiante", "correo del estudiante", "correo institucional"],
+    "Apellidos": ["apellidos", "apellido", "apellidos estudiante"],
     "Nombre": ["nombre", "nombre estudiante", "nombre del estudiante", "nombre alumno",
                "nombre completo", "estudiante", "alumno"],
     "Asignatura": ["asignatura", "ramo", "curso", "nombre asignatura", "asignatura paralelo"],
@@ -4449,7 +4450,7 @@ def render_cargar_planilla():
         rut_raw = texto_celda(row["Rut"])
         rut_norm = normalizar_rut(rut_raw)
         rut_vis = formatear_rut_visual(rut_raw) if rut_raw else ""
-        nom_raw = texto_celda(row["Nombre"])
+        nom_raw = " ".join(x for x in (texto_celda(row["Nombre"]), texto_celda(row["Apellidos"])) if x)
         doc_raw = texto_celda(row["Docente"])
         mail_raw = texto_celda(row["Mail"]).lower()
         est_obj = mapa_est.get(rut_norm)
