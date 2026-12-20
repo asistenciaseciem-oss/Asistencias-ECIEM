@@ -83,9 +83,19 @@ def carrera_del_usuario(user: dict):
 # ACCESO CON GOOGLE (OIDC) · MODO PRUEBA: LISTA CERRADA DE CORREOS
 # ==============================================================================
 # Solo estos correos pueden entrar. Cualquier otra cuenta Google es rechazada.
-CORREOS_AUTORIZADOS_GOOGLE = {
-    "jonathan.gonzalez@alumnos.ucn.cl",
+# Cada correo se asigna a UN perfil. Un mismo correo no debería repetirse en dos perfiles:
+# al entrar con Google, la app lo envía directo a la pantalla de su perfil.
+CORREOS_POR_PERFIL = {
+    "Secretaría": {"jonathan.gonzalez@alumnos.ucn.cl"},
+    "Jefatura de Carrera": set(),   # ej.: {"jc.iicg.cqbo@ucn.cl"}
+    "Docente": set(),               # ej.: {"carlos.silva@ucn.cl"}
 }
+CORREOS_AUTORIZADOS_GOOGLE = set().union(*CORREOS_POR_PERFIL.values())
+
+def perfiles_permitidos(correo: str) -> list:
+    correo = (correo or "").strip().lower()
+    return [p for p, mails in CORREOS_POR_PERFIL.items()
+            if correo in {m.strip().lower() for m in mails}]
 # Carrera con la que actúa cada correo autorizado cuando entra como Jefatura de Carrera.
 CARRERA_GOOGLE_PRUEBA = {
     "jonathan.gonzalez@alumnos.ucn.cl": "Ingeniería en Información y Control de Gestión",
@@ -2429,54 +2439,51 @@ def render_login():
                     st.logout()
                 return
 
-            # ---- SESIÓN GOOGLE AUTORIZADA: ENTRA CON EL PERFIL ELEGIDO ANTES DE GOOGLE ----
-            perfil_cookie = perfil_desde_cookie()
-            if perfil_cookie:
-                perfil = st.session_state.perfil_login = perfil_cookie
-                st.markdown(
-                    f"""
-                    <div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:4px;">Verificando acceso…</div>
-                    <div style="font-size:14px;color:#475569;margin-bottom:16px;">Sesión Google: <strong>{esc(correo_g)}</strong> · Perfil: <strong>{esc(perfil)}</strong></div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                ingresar = True
-            else:
-                # Plan B: la cookie no llegó (navegador la bloqueó); se elige el perfil aquí.
-                st.markdown(
-                    f"""
-                    <div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:4px;">Elige tu perfil</div>
-                    <div style="font-size:14px;color:#475569;margin-bottom:16px;">Sesión Google: <strong>{esc(correo_g)}</strong>.</div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                p1, p2, p3 = st.columns(3, gap="small")
-                perfil = st.session_state.perfil_login
-                if perfil not in PERFILES_LOGIN:
-                    perfil = st.session_state.perfil_login = "Secretaría"
-                with p1:
-                    if st.button("Secretaría", type="primary" if perfil == "Secretaría" else "secondary", use_container_width=True, key="btn_p_sec2"):
-                        st.session_state.perfil_login = "Secretaría"
-                        st.rerun()
-                with p2:
-                    if st.button("Jefatura", type="primary" if perfil == "Jefatura de Carrera" else "secondary", use_container_width=True, key="btn_p_jef2"):
-                        st.session_state.perfil_login = "Jefatura de Carrera"
-                        st.rerun()
-                with p3:
-                    if st.button("Docente", type="primary" if perfil == "Docente" else "secondary", use_container_width=True, key="btn_p_doc2"):
-                        st.session_state.perfil_login = "Docente"
-                        st.rerun()
-                ingresar = st.button(f"Ingresar como {perfil}", type="primary", use_container_width=True, key="btn_ingresar_google")
+            # ---- SESIÓN GOOGLE AUTORIZADA: ENTRA DIRECTO A SU PERFIL (SIN VOLVER A PREGUNTAR) ----
+            permitidos = perfiles_permitidos(correo_g)
+            perfil_cookie = perfil_desde_cookie()  # perfil tocado antes de ir a Google (si el navegador lo guardó)
 
-            if st.button("Usar otra cuenta / cambiar perfil", type="secondary", use_container_width=True, key="btn_logout_google"):
+            if st.button("Usar otra cuenta", type="secondary", use_container_width=True, key="btn_logout_google"):
                 st.logout()
 
-            if not ingresar:
+            if perfil_cookie and perfil_cookie not in permitidos:
+                st.markdown(
+                    f'<div class="ucn-strip-err">El correo {esc(correo_g)} no tiene acceso al perfil «{esc(perfil_cookie)}».</div>',
+                    unsafe_allow_html=True,
+                )
                 return
+
+            if perfil_cookie:
+                perfil = perfil_cookie
+            elif len(permitidos) == 1:
+                perfil = permitidos[0]
+            else:
+                # Solo si el mismo correo está en varios perfiles y no se pudo recordar el elegido.
+                st.markdown("<div style='font-size:22px;font-weight:700;color:#0F172A;margin:8px 0;'>Elige tu perfil</div>",
+                            unsafe_allow_html=True)
+                cols = st.columns(len(permitidos), gap="small")
+                for i, p in enumerate(permitidos):
+                    if cols[i].button(p, type="secondary", use_container_width=True, key=f"btn_pick_{i}"):
+                        st.session_state.perfil_login = p
+                        st.session_state["perfil_confirmado"] = p
+                        st.rerun()
+                perfil = st.session_state.get("perfil_confirmado")
+                if perfil not in permitidos:
+                    return
+
+            st.session_state.perfil_login = perfil
+            st.markdown(
+                f"""
+                <div style="font-size:22px;font-weight:700;color:#0F172A;margin:8px 0 4px;">Verificando acceso…</div>
+                <div style="font-size:14px;color:#475569;margin-bottom:8px;">{esc(correo_g)} · Perfil: <strong>{esc(perfil)}</strong></div>
+                """,
+                unsafe_allow_html=True,
+            )
+            ingresar = True
 
             # Revalida en el momento de entrar (defensa en profundidad)
             correo_g, estado_g = usuario_google_actual()
-            if estado_g != "ok":
+            if estado_g != "ok" or perfil not in perfiles_permitidos(correo_g):
                 st.rerun()
 
             nombre_google = str(st.user.get("name") or correo_g)
