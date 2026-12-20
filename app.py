@@ -92,10 +92,38 @@ CORREOS_POR_PERFIL = {
 }
 CORREOS_AUTORIZADOS_GOOGLE = set().union(*CORREOS_POR_PERFIL.values())
 
+# Docentes: no van en la lista fija. Entran solo si Secretaría registró y confirmó su correo
+# en "Gestionar docentes" (dim_docente): correo real (no «pendiente»), cuenta activa.
+ACCESO_DOCENTES_POR_SECRETARIA = True
+
+@st.cache_data(ttl=20, show_spinner=False)
+def _docente_por_correo(correo: str):
+    try:
+        filas = supabase.table("dim_docente").select("id_docente,nombre_docente,email,activo").execute().data or []
+    except Exception:
+        return None
+    for d in filas:
+        if str(d.get("email", "")).strip().lower() == correo:
+            return dict(d)
+    return None
+
+def docente_confirmado(correo: str):
+    """Fila del docente si Secretaría confirmó su correo y la cuenta está activa; si no, None."""
+    correo = (correo or "").strip().lower()
+    if not ACCESO_DOCENTES_POR_SECRETARIA or not correo:
+        return None
+    if correo.endswith("@" + DOMINIO_DOCENTE_PENDIENTE):
+        return None
+    d = _docente_por_correo(correo)
+    return d if d and d.get("activo", True) else None
+
 def perfiles_permitidos(correo: str) -> list:
     correo = (correo or "").strip().lower()
-    return [p for p, mails in CORREOS_POR_PERFIL.items()
-            if correo in {m.strip().lower() for m in mails}]
+    perfiles = [p for p, mails in CORREOS_POR_PERFIL.items()
+                if correo in {m.strip().lower() for m in mails}]
+    if "Docente" not in perfiles and docente_confirmado(correo):
+        perfiles.append("Docente")
+    return perfiles
 # Carrera con la que actúa cada correo autorizado cuando entra como Jefatura de Carrera.
 CARRERA_GOOGLE_PRUEBA = {
     "jonathan.gonzalez@alumnos.ucn.cl": "Ingeniería en Información y Control de Gestión",
@@ -171,7 +199,7 @@ def usuario_google_actual():
         return "", "sin_sesion"
     if verificado is False:
         return correo, "no_verificado"
-    if correo not in {c.strip().lower() for c in CORREOS_AUTORIZADOS_GOOGLE}:
+    if correo not in {c.strip().lower() for c in CORREOS_AUTORIZADOS_GOOGLE} and not docente_confirmado(correo):
         return correo, "no_autorizado"
     return correo, "ok"
 
@@ -2427,7 +2455,8 @@ def render_login():
             # ---- SESIÓN GOOGLE NO PERMITIDA ----
             if estado_g in ("no_autorizado", "no_verificado"):
                 msg = ("Tu correo de Google no está verificado." if estado_g == "no_verificado"
-                       else f"La cuenta {correo_g or '(sin correo)'} no tiene acceso a esta aplicación.")
+                       else f"La cuenta {correo_g or '(sin correo)'} no tiene acceso a esta aplicación. "
+                            "Si eres docente, pide a Secretaría que registre y confirme tu correo institucional.")
                 st.markdown(
                     """
                     <div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:4px;">Acceso denegado</div>
@@ -2489,18 +2518,10 @@ def render_login():
             nombre_google = str(st.user.get("name") or correo_g)
 
             if perfil == "Docente":
-                try:
-                    res = supabase.table("dim_docente").select("*").eq("email", correo_g).execute().data
-                except Exception as exc:
-                    st.markdown(f'<div class="ucn-strip-err">{esc(mensaje_error_bd(exc))}</div>', unsafe_allow_html=True)
-                    return
-                if not res:
-                    st.markdown('<div class="ucn-strip-err">Tu correo no está registrado como docente. '
-                                'Pide a Secretaría que cree tu cuenta docente.</div>', unsafe_allow_html=True)
-                    return
-                doc = res[0]
-                if not doc.get("activo", True):
-                    st.markdown('<div class="ucn-strip-err">Tu cuenta docente se encuentra inactiva.</div>', unsafe_allow_html=True)
+                doc = docente_confirmado(correo_g)
+                if not doc:
+                    st.markdown('<div class="ucn-strip-err">Tu correo aún no está confirmado como docente. '
+                                'Pide a Secretaría que lo registre en «Gestionar docentes».</div>', unsafe_allow_html=True)
                     return
                 st.session_state.usuario = {
                     "id_funcionario": doc["id_docente"],
@@ -5255,7 +5276,7 @@ def render_gestion_docentes():
         st.markdown(
             """
             <div style="font-size:20px;font-weight:700;color:#003A70;margin-bottom:4px;">Nueva cuenta de docente</div>
-            <div style="font-size:13.5px;color:#475569;margin-bottom:16px;">Crea credenciales de acceso y vincula al docente con una o más asignaturas.</div>
+            <div style="font-size:13.5px;color:#475569;margin-bottom:16px;">Al registrar su correo institucional lo confirmas: solo con ese correo el docente podrá entrar con Google. Vincúlalo con una o más asignaturas.</div>
             """,
             unsafe_allow_html=True,
         )
@@ -5265,8 +5286,6 @@ def render_gestion_docentes():
             nom_doc = st.text_input("Nombre completo", key="gd_nom", placeholder="Ej.: Carlos Silva")
             mail_doc = st.text_input("Correo institucional", key="gd_mail", placeholder="carlos.silva@ucn.cl")
         with c2:
-            pass_doc = st.text_input("Contraseña", type="password", key="gd_pass", placeholder="Mínimo 6 caracteres")
-            pass_doc2 = st.text_input("Confirmar contraseña", type="password", key="gd_pass2", placeholder="Repite la contraseña")
             periodo_doc = st.selectbox("Período académico", periodos_opc, index=0, key="gd_periodo")
             par_doc = st.text_input("Paralelo", value="A", key="gd_par", help="Paralelo que dicta en las asignaturas elegidas.")
 
@@ -5295,10 +5314,6 @@ def render_gestion_docentes():
             errores.append("Ingresa el nombre completo.")
         if not validar_email(mail_doc.strip().lower()):
             errores.append("Ingresa un correo electrónico válido.")
-        if len(pass_doc) < 6:
-            errores.append("La contraseña debe tener al menos 6 caracteres.")
-        if pass_doc != pass_doc2:
-            errores.append("Las contraseñas no coinciden.")
         if not asig_sel:
             errores.append("Selecciona al menos una asignatura.")
 
@@ -5328,7 +5343,7 @@ def render_gestion_docentes():
                 ins = supabase.table("dim_docente").insert({
                     "nombre_docente": nom_doc.strip(),
                     "email": mail_clean,
-                    "contrasena": pass_doc,
+                    "contrasena": uuid.uuid4().hex,  # ya no se usa: el acceso es con Google
                     "activo": True,
                 }).execute()
                 id_doc = ins.data[0]["id_docente"]
