@@ -18,6 +18,23 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from zoneinfo import ZoneInfo
 
+CORREOS_PRUEBA_GOOGLE = {
+    "jonathan.gonzalez@alumnos.ucn.cl",
+}
+DOMINIOS_PERMITIDOS_GOOGLE = ("@.alumnos.ucn.cl",)
+
+def correo_google_permitido(email: str) -> bool:
+    e = str(email or "").strip().lower()
+    return bool(e) and (e in CORREOS_PRUEBA_GOOGLE or e.endswith(DOMINIOS_PERMITIDOS_GOOGLE))
+
+def cerrar_sesion_google():
+    for k in list(st.session_state.keys()):
+        del st.session_state[k]
+    try:
+        st.logout()
+    except Exception:
+        st.rerun()
+        
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
