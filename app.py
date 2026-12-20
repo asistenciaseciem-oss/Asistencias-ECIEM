@@ -94,6 +94,61 @@ CARRERA_GOOGLE_PRUEBA = {
 TABLA_FUNCIONARIOS = "dim_funcionario"
 PERFILES_LOGIN = ["Secretaría", "Jefatura de Carrera", "Docente"]
 
+GOOGLE_G_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">'
+    '<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>'
+    '<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>'
+    '<path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>'
+    '<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>'
+    '</svg>'
+)
+GOOGLE_G_B64 = base64.b64encode(GOOGLE_G_SVG.encode("utf-8")).decode("utf-8")
+
+def css_boton_google(key: str) -> str:
+    """Estilo del botón oficial 'Sign in with Google' aplicado a un st.button con esa key."""
+    return f"""
+    <style>
+    .st-key-{key} button {{
+        background: #FFFFFF url('data:image/svg+xml;base64,{GOOGLE_G_B64}') no-repeat 16px center !important;
+        background-size: 20px 20px !important;
+        border: 1px solid #DADCE0 !important;
+        border-radius: 6px !important;
+        color: #3C4043 !important;
+        font-family: 'Roboto', 'Segoe UI', Arial, sans-serif !important;
+        font-size: 16px !important;
+        font-weight: 500 !important;
+        min-height: 46px !important;
+        padding-left: 44px !important;
+        box-shadow: none !important;
+    }}
+    .st-key-{key} button:hover {{
+        background-color: #F8FAFF !important;
+        border-color: #D2E3FC !important;
+        box-shadow: 0 1px 3px rgba(60,64,67,.25) !important;
+    }}
+    .st-key-{key} button p {{ color: #3C4043 !important; font-weight: 500 !important; }}
+    </style>
+    """
+
+def guardar_perfil_en_cookie(perfil: str):
+    """Guarda el perfil elegido en una cookie del navegador: al volver de Google la sesión de
+    Streamlit se reinicia y esta cookie es la única forma de recordar qué perfil se eligió."""
+    components.html(
+        f"<script>try{{window.parent.document.cookie='perfil_login='+encodeURIComponent({perfil!r})+"
+        f"'; path=/; max-age=900; SameSite=Lax';}}catch(e){{}}</script>",
+        height=0,
+    )
+
+def perfil_desde_cookie():
+    try:
+        p = st.context.cookies.get("perfil_login")
+    except Exception:
+        return None
+    if p:
+        from urllib.parse import unquote
+        p = unquote(p)
+    return p if p in PERFILES_LOGIN else None
+
 def usuario_google_actual():
     """Devuelve (correo, estado) del usuario Google en st.user.
     estado: 'sin_sesion' | 'no_verificado' | 'no_autorizado' | 'ok'"""
@@ -2322,16 +2377,40 @@ def render_login():
 
             correo_g, estado_g = usuario_google_actual()
 
-            # ---- SIN SESIÓN GOOGLE ----
+            # ---- SIN SESIÓN GOOGLE: 1) ELEGIR PERFIL  2) BOTÓN GOOGLE ----
             if estado_g == "sin_sesion":
                 st.markdown(
                     """
                     <div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:4px;">Iniciar sesión</div>
-                    <div style="font-size:14px;color:#475569;margin-bottom:16px;">Ingresa con tu cuenta Google institucional (UCN).</div>
+                    <div style="font-size:14px;color:#475569;margin-bottom:16px;">Selecciona tu perfil y luego ingresa con tu cuenta Google institucional.</div>
                     """,
                     unsafe_allow_html=True,
                 )
-                if st.button("Continuar con Google", type="primary", use_container_width=True, key="btn_login_google"):
+                p1, p2, p3 = st.columns(3, gap="small")
+                perfil = st.session_state.perfil_login
+                if perfil not in PERFILES_LOGIN:
+                    perfil = st.session_state.perfil_login = "Secretaría"
+                with p1:
+                    if st.button("Secretaría", type="primary" if perfil == "Secretaría" else "secondary", use_container_width=True, key="btn_p_sec"):
+                        st.session_state.perfil_login = "Secretaría"
+                        st.rerun()
+                with p2:
+                    if st.button("Jefatura", type="primary" if perfil == "Jefatura de Carrera" else "secondary", use_container_width=True, key="btn_p_jef"):
+                        st.session_state.perfil_login = "Jefatura de Carrera"
+                        st.rerun()
+                with p3:
+                    if st.button("Docente", type="primary" if perfil == "Docente" else "secondary", use_container_width=True, key="btn_p_doc"):
+                        st.session_state.perfil_login = "Docente"
+                        st.rerun()
+
+                guardar_perfil_en_cookie(perfil)  # se recuerda tras el viaje a Google
+                st.markdown(
+                    f"<div style='height:6px;'></div><div style='font-size:13.5px;color:#475569;margin-bottom:8px;'>"
+                    f"Ingresarás como <strong>{esc(perfil)}</strong>.</div>",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(css_boton_google("btn_login_google"), unsafe_allow_html=True)
+                if st.button("Sign in with Google", use_container_width=True, key="btn_login_google"):
                     st.login("google")
                 return
 
@@ -2350,39 +2429,47 @@ def render_login():
                     st.logout()
                 return
 
-            # ---- SESIÓN GOOGLE AUTORIZADA: ELEGIR PERFIL Y ENTRAR ----
-            st.markdown(
-                f"""
-                <div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:4px;">Iniciar sesión</div>
-                <div style="font-size:14px;color:#475569;margin-bottom:16px;">Sesión Google: <strong>{esc(correo_g)}</strong>. Selecciona tu perfil para continuar.</div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-            p1, p2, p3 = st.columns(3, gap="small")
-            perfil = st.session_state.perfil_login
-            if perfil not in PERFILES_LOGIN:
-                perfil = st.session_state.perfil_login = "Secretaría"
-            with p1:
-                if st.button("Secretaría", type="primary" if perfil == "Secretaría" else "secondary", use_container_width=True, key="btn_p_sec"):
-                    st.session_state.perfil_login = "Secretaría"
-                    st.rerun()
-            with p2:
-                if st.button("Jefatura", type="primary" if perfil == "Jefatura de Carrera" else "secondary", use_container_width=True, key="btn_p_jef"):
-                    st.session_state.perfil_login = "Jefatura de Carrera"
-                    st.rerun()
-            with p3:
-                if st.button("Docente", type="primary" if perfil == "Docente" else "secondary", use_container_width=True, key="btn_p_doc"):
-                    st.session_state.perfil_login = "Docente"
-                    st.rerun()
-
-            st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
-            c_in, c_out = st.columns([6, 4], gap="small")
-            with c_in:
+            # ---- SESIÓN GOOGLE AUTORIZADA: ENTRA CON EL PERFIL ELEGIDO ANTES DE GOOGLE ----
+            perfil_cookie = perfil_desde_cookie()
+            if perfil_cookie:
+                perfil = st.session_state.perfil_login = perfil_cookie
+                st.markdown(
+                    f"""
+                    <div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:4px;">Verificando acceso…</div>
+                    <div style="font-size:14px;color:#475569;margin-bottom:16px;">Sesión Google: <strong>{esc(correo_g)}</strong> · Perfil: <strong>{esc(perfil)}</strong></div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                ingresar = True
+            else:
+                # Plan B: la cookie no llegó (navegador la bloqueó); se elige el perfil aquí.
+                st.markdown(
+                    f"""
+                    <div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:4px;">Elige tu perfil</div>
+                    <div style="font-size:14px;color:#475569;margin-bottom:16px;">Sesión Google: <strong>{esc(correo_g)}</strong>.</div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                p1, p2, p3 = st.columns(3, gap="small")
+                perfil = st.session_state.perfil_login
+                if perfil not in PERFILES_LOGIN:
+                    perfil = st.session_state.perfil_login = "Secretaría"
+                with p1:
+                    if st.button("Secretaría", type="primary" if perfil == "Secretaría" else "secondary", use_container_width=True, key="btn_p_sec2"):
+                        st.session_state.perfil_login = "Secretaría"
+                        st.rerun()
+                with p2:
+                    if st.button("Jefatura", type="primary" if perfil == "Jefatura de Carrera" else "secondary", use_container_width=True, key="btn_p_jef2"):
+                        st.session_state.perfil_login = "Jefatura de Carrera"
+                        st.rerun()
+                with p3:
+                    if st.button("Docente", type="primary" if perfil == "Docente" else "secondary", use_container_width=True, key="btn_p_doc2"):
+                        st.session_state.perfil_login = "Docente"
+                        st.rerun()
                 ingresar = st.button(f"Ingresar como {perfil}", type="primary", use_container_width=True, key="btn_ingresar_google")
-            with c_out:
-                if st.button("Usar otra cuenta", type="secondary", use_container_width=True, key="btn_logout_google"):
-                    st.logout()
+
+            if st.button("Usar otra cuenta / cambiar perfil", type="secondary", use_container_width=True, key="btn_logout_google"):
+                st.logout()
 
             if not ingresar:
                 return
