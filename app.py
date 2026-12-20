@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 CORREOS_PRUEBA_GOOGLE = {
     "jonathan.gonzalez@alumnos.ucn.cl",
 }
-DOMINIOS_PERMITIDOS_GOOGLE = ("@.alumnos.ucn.cl",)
+DOMINIOS_PERMITIDOS_GOOGLE = ("@alumnos.ucn.cl",)
 
 def correo_google_permitido(email: str) -> bool:
     e = str(email or "").strip().lower()
