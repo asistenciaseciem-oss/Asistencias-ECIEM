@@ -15,7 +15,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from contextlib import contextmanager
 from types import SimpleNamespace
 from datetime import date, datetime, timedelta, timezone
 from email import policy as _policy
@@ -1373,34 +1372,6 @@ def _todas(consulta, paso: int = 1000) -> list:
         if len(tramo) < paso:
             return filas
 
-@contextmanager
-def cargando():
-    """Indicador de carga único; solo se ve si la operación tarda más de 0,4 s."""
-    if st.session_state.get("_cargando"):
-        yield
-        return
-    st.session_state["_cargando"] = True
-    hueco = st.empty()
-    barras = "".join(
-        f'<i style="transform:rotate({n * 30}deg) translateY(-19px);opacity:{(n + 1) / 12:.2f}"></i>'
-        for n in range(12)
-    )
-    hueco.markdown(
-        "<style>.carga{position:fixed;top:50%;left:50%;width:56px;height:56px;margin:-28px;z-index:999999;"
-        "pointer-events:none;background:#fff;border-radius:12px;opacity:0;"
-        "animation:carga-ver 0s .4s forwards,carga-giro 1s steps(12) infinite}"
-        ".carga i{position:absolute;left:26px;top:21px;width:4px;height:14px;border-radius:2px;background:#222}"
-        "@keyframes carga-ver{to{opacity:1}}@keyframes carga-giro{to{transform:rotate(360deg)}}</style>"
-        f'<div class="carga" role="status" aria-label="Cargando">{barras}</div>',
-        unsafe_allow_html=True,
-    )
-    try:
-        yield
-    finally:
-        hueco.empty()
-        st.session_state["_cargando"] = False
-
-@cargando()
 def cargar_catalogos():
     asignaturas = (
         supabase.table("dim_asignatura")
@@ -1471,7 +1442,6 @@ def asegurar_docente_y_oferta(
     ).execute()
     return id_doc
 
-@cargando()
 def cargar_hechos_detallados() -> pd.DataFrame:
     def _leer(con_ruta: bool):
         return SimpleNamespace(data=_todas(lambda: (
@@ -1857,7 +1827,6 @@ def correos_jefatura_por_carrera(carreras) -> list:
     inverso = {normalizar_texto_clave(v): k for k, v in CARRERA_POR_CORREO.items()}
     return sorted({inverso[normalizar_texto_clave(c)] for c in carreras if normalizar_texto_clave(c) in inverso})
 
-@cargando()
 def enviar_aviso_correo(asunto: str, lineas: list, carreras) -> tuple:
     """
     Envía un aviso a la Jefatura de la(s) carrera(s) afectada(s) (+ copias NOTIFY_CC).
@@ -1872,11 +1841,10 @@ def render_aviso_correo():
     if not aviso:
         return
     clase = "ucn-strip-ok" if aviso["ok"] else "ucn-strip-warn"
-    icono = "✉️" if aviso["ok"] else "⚠️"
+    icono = "" if aviso["ok"] else ""
     st.markdown(f'<div class="{clase}">{icono} {esc(aviso["mensaje"])}</div>', unsafe_allow_html=True)
 
 
-@cargando()
 def enviar_notificacion_estudiante(email_estudiante: str, asunto: str, lineas: list) -> tuple:
     """
     Envía una notificación por correo al estudiante.
@@ -1909,7 +1877,7 @@ def render_aviso_correo_estudiante():
     if aviso.get("estado_msg"):
         st.markdown(f'<div class="ucn-strip-ok">✓ {esc(aviso["estado_msg"])}</div>', unsafe_allow_html=True)
     clase = "ucn-strip-ok" if aviso["ok"] else "ucn-strip-warn"
-    icono = "✉️" if aviso["ok"] else "⚠️"
+    icono = "" if aviso["ok"] else ""
     st.markdown(f'<div class="{clase}">{icono} {esc(aviso["mensaje"])}</div>', unsafe_allow_html=True)
 
 # ==============================================================================
@@ -2079,7 +2047,6 @@ def _borrar_de_storage(rutas) -> None:
     except Exception:
         pass  # el archivo queda huérfano en Storage, pero no bloquea a la usuaria
 
-@cargando()
 def guardar_respaldos(numero_solicitud, archivos, tipo_documento: str, id_funcionario) -> tuple:
     """Sube cada archivo y lo registra en respaldo_solicitud. Devuelve (guardados, errores)."""
     guardados, errores = [], []
@@ -2156,7 +2123,7 @@ def celda_respaldos_html(lista: list, urls: dict, max_items=3) -> str:
         max_items = len(lista)
     partes = []
     for r in lista[:max_items]:
-        txt = f"📄 {r.get('nombre_archivo') or 'archivo'}"
+        txt = f"{r.get('nombre_archivo') or 'archivo'}"
         url = urls.get(r["ruta_archivo"])
         partes.append(enlace_respaldo_html(url, txt + " ↗") if url else f"<span class='ucn-file-link'>{esc(txt)}</span>")
     if len(lista) > max_items:
@@ -2172,7 +2139,7 @@ def render_respaldo(ruta, nombre: str = ""):
     ext = str(ruta).rsplit(".", 1)[-1].lower()
     etiqueta = nombre or str(ruta).rsplit("/", 1)[-1]
     url = url_respaldo(ruta)
-    with st.expander(f"📎 {etiqueta}", expanded=False):
+    with st.expander(f"{etiqueta}", expanded=False):
         try:
             if ext in ("png", "jpg", "jpeg"):
                 st.image(_descargar_respaldo(ruta, _bucket_respaldos()))
@@ -2302,40 +2269,40 @@ def render_eciem_nav_pills(total_sol: int = 0, en_proc: int = 0):
     if rol == "Secretaría":
         c1, c2, c3, c4, c5, c6, c7 = st.columns([1.0, 1.55, 1.8, 1.45, 1.45, 1.25, 1.55], gap="small")
         c1.markdown('<span class="ucn-nav-marker"></span>', unsafe_allow_html=True)
-        if c1.button("🏠 Inicio", type="primary" if pag == "Inicio" else "secondary", use_container_width=True, key="pill_ini"):
+        if c1.button("Inicio", type="primary" if pag == "Inicio" else "secondary", use_container_width=True, key="pill_ini"):
             st.session_state.pagina = "Inicio"
             st.rerun()
-        if c2.button("📝 Registrar solicitud", type="primary" if pag == "Registrar solicitud" else "secondary", use_container_width=True, key="pill_reg"):
+        if c2.button("Registrar solicitud", type="primary" if pag == "Registrar solicitud" else "secondary", use_container_width=True, key="pill_reg"):
             st.session_state.ultima_solicitud_guardada = None
             st.session_state.pagina = "Registrar solicitud"
             st.rerun()
-        if c3.button(f"🔍 Consultar ({total_sol})", type="primary" if pag == "Consultar solicitudes" else "secondary", use_container_width=True, key="pill_con"):
+        if c3.button(f"Consultar ({total_sol})", type="primary" if pag == "Consultar solicitudes" else "secondary", use_container_width=True, key="pill_con"):
             st.session_state.pagina = "Consultar solicitudes"
             st.rerun()
-        if c4.button("📤 Cargar planilla", type="primary" if pag == "Cargar planilla" else "secondary", use_container_width=True, key="pill_car"):
+        if c4.button("Cargar planilla", type="primary" if pag == "Cargar planilla" else "secondary", use_container_width=True, key="pill_car"):
             st.session_state.ultima_carga_confirmada = None
             st.session_state.pagina = "Cargar planilla"
             st.rerun()
-        if c5.button("📊 Generar reporte", type="primary" if pag == "Generar reporte" else "secondary", use_container_width=True, key="pill_rep"):
+        if c5.button("Generar reporte", type="primary" if pag == "Generar reporte" else "secondary", use_container_width=True, key="pill_rep"):
             st.session_state.reporte_listo = False
             st.session_state.pagina = "Generar reporte"
             st.rerun()
-        if c6.button("👥 Docentes", type="primary" if pag == "Gestionar docentes" else "secondary", use_container_width=True, key="pill_doc"):
+        if c6.button("Docentes", type="primary" if pag == "Gestionar docentes" else "secondary", use_container_width=True, key="pill_doc"):
             st.session_state.pagina = "Gestionar docentes"
             st.rerun()
-        if c7.button(f"🔑 Solicitudes ({contar_solicitudes_pendientes()})", type="primary" if pag == "Solicitudes de acceso" else "secondary", use_container_width=True, key="pill_sol"):
+        if c7.button(f"Solicitudes ({contar_solicitudes_pendientes()})", type="primary" if pag == "Solicitudes de acceso" else "secondary", use_container_width=True, key="pill_sol"):
             st.session_state.pagina = "Solicitudes de acceso"
             st.rerun()
     elif rol == "Jefatura de Carrera":
         c1, c2, c3, _ = st.columns([1.2, 2.2, 1.8, 4.8], gap="small")
         c1.markdown('<span class="ucn-nav-marker"></span>', unsafe_allow_html=True)
-        if c1.button("🏠 Inicio", type="primary" if pag == "Inicio" else "secondary", use_container_width=True, key="pill_j_ini"):
+        if c1.button("Inicio", type="primary" if pag == "Inicio" else "secondary", use_container_width=True, key="pill_j_ini"):
             st.session_state.pagina = "Inicio"
             st.rerun()
-        if c2.button(f"⚖️ Consultar y revisar ({en_proc})", type="primary" if pag == "Consultar y revisar" else "secondary", use_container_width=True, key="pill_j_rev"):
+        if c2.button(f"Consultar y revisar ({en_proc})", type="primary" if pag == "Consultar y revisar" else "secondary", use_container_width=True, key="pill_j_rev"):
             st.session_state.pagina = "Consultar y revisar"
             st.rerun()
-        if c3.button("📊 Generar reporte", type="primary" if pag == "Generar reporte" else "secondary", use_container_width=True, key="pill_j_rep"):
+        if c3.button("Generar reporte", type="primary" if pag == "Generar reporte" else "secondary", use_container_width=True, key="pill_j_rep"):
             st.session_state.reporte_listo = False
             st.session_state.pagina = "Generar reporte"
             st.rerun()
@@ -2385,7 +2352,6 @@ DOMINIOS_SOLICITUD_DOCENTE = ("@ucn.cl", "@alumnos.ucn.cl")
 PIE_DOCENTE = ("Mensaje automático del sistema de Gestión de Inasistencias · ECIEM UCN. "
                "Ante cualquier duda, contacta a la Secretaría de la Escuela.")
 
-@cargando()
 def enviar_notificacion_docente(email_docente: str, asunto: str, lineas: list) -> tuple:
     """Correo al docente. En modo prueba se redirige a NOTIFY_TEST_TO (igual que los avisos a estudiantes)."""
     email_docente = str(email_docente or "").strip()
@@ -2934,7 +2900,7 @@ def render_portal_docente():
     col_todos, col_lista = st.columns([1, 1], gap="small", vertical_alignment="center")
     with col_todos:
         if st.button(
-            f"📚 Todos mis cursos ({len(df_mis_acc)})",
+            f"Todos mis cursos ({len(df_mis_acc)})",
             type="primary" if activo_actual == "TODOS" else "secondary",
             use_container_width=True,
             key=f"doc_pill_{per_sel}_TODOS",
@@ -3006,8 +2972,8 @@ def render_portal_docente():
             f"<td>{esc(r['rut_estudiante'])}</td>"
             f"<td>{esc(r['nombre_asignatura'])}</td>"
             f"<td><strong>{esc(r['paralelo'])}</strong></td>"
-            f"<td>📅 {esc(r['fecha_inicio_ausencia'].strftime('%d/%m/%Y'))}</td>"
-            f"<td>📅 {esc(r['fecha_termino_ausencia'].strftime('%d/%m/%Y'))}</td>"
+            f"<td>{esc(r['fecha_inicio_ausencia'].strftime('%d/%m/%Y'))}</td>"
+            f"<td>{esc(r['fecha_termino_ausencia'].strftime('%d/%m/%Y'))}</td>"
             f"<td><strong>{esc(r['dias_ausencia'])}</strong></td>"
             f"</tr>"
         )
@@ -3051,7 +3017,7 @@ def render_portal_docente():
 
     d1, _ = st.columns([2.8, 7.2])
     d1.download_button(
-        label="📥 Descargar mi nómina en Excel (.xlsx)",
+        label="Descargar mi nómina en Excel (.xlsx)",
         data=xlsx_bytes,
         file_name=f"nomina_docente_{per_sel}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -3145,7 +3111,7 @@ def render_inicio():
             f"<td><strong>{esc(r['Estudiante'])}</strong></td>"
             f"<td>{esc(r['Carrera'])}</td>"
             f"<td>{esc(r['Período'])}</td>"
-            f"<td>📅 {esc(fecha_txt)}</td>"
+            f"<td>{esc(fecha_txt)}</td>"
             f"<td>{badge_estado_html(r['Estado'])}</td>"
             f"<td>{celda_resp}</td>"
             f"</tr>"
@@ -3217,13 +3183,13 @@ def render_registrar_solicitud():
         render_aviso_correo()
         if info.get("docentes_nuevos"):
             st.markdown(
-                f'<div class="ucn-strip-info">🆕 Se creó la cuenta de {esc(", ".join(info["docentes_nuevos"]))} '
+                f'<div class="ucn-strip-info">Se creó la cuenta de {esc(", ".join(info["docentes_nuevos"]))} '
                 f'sin datos de acceso. Complétalos en «Docentes».</div>',
                 unsafe_allow_html=True,
             )
         for e_resp in info.get("errores_respaldo") or []:
             st.markdown(
-                f'<div class="ucn-strip-warn">⚠️ Antecedente no guardado · {esc(e_resp)} '
+                f'<div class="ucn-strip-warn">Antecedente no guardado · {esc(e_resp)} '
                 f'Puedes añadirlo desde «Consultar solicitudes».</div>',
                 unsafe_allow_html=True,
             )
@@ -3387,7 +3353,7 @@ def render_registrar_solicitud():
                      "se crea su cuenta automáticamente y luego completas sus datos en «Docentes».",
             )
             if docente_input.strip() and not existe_docente(docente_input, docentes):
-                st.caption("🆕 Docente nuevo: se creará su cuenta pendiente de datos.")
+                st.caption("Docente nuevo: se creará su cuenta pendiente de datos.")
         with d4:
             agregar_clic = st.button("+ Agregar asignatura", type="secondary", use_container_width=True)
 
@@ -3646,15 +3612,14 @@ def render_registrar_solicitud():
                 }
             )
 
-        with cargando():
-            try:
-                supabase.table("hechos_justificacion").insert(registros).execute()
-            except Exception as exc:
-                st.markdown(
-                    f'<div class="ucn-strip-err">No se pudo guardar la solicitud: {esc(mensaje_error_bd(exc))}</div>',
-                    unsafe_allow_html=True,
-                )
-                return
+        try:
+            supabase.table("hechos_justificacion").insert(registros).execute()
+        except Exception as exc:
+            st.markdown(
+                f'<div class="ucn-strip-err">No se pudo guardar la solicitud: {esc(mensaje_error_bd(exc))}</div>',
+                unsafe_allow_html=True,
+            )
+            return
 
         guardados, errores_resp = guardar_respaldos(num_solicitud, archivos_respaldo, tipo_doc, id_funcionario)
         if len(guardados) != len(archivos_respaldo):
@@ -4053,7 +4018,7 @@ def render_consultar_revisar():
                 _celda_grid(cols[6], "Estado", badge_estado_html(r["estado"]))
                 _celda_grid(cols[7], "Antecedentes",
                             celda_respaldos_html(respaldos_map.get(num, []), urls_tabla, max_items=None))
-                if cols[8].button("✏️ Editar", key=f"editar_fila_{int(r['id_hecho'])}",
+                if cols[8].button("Editar", key=f"editar_fila_{int(r['id_hecho'])}",
                                   type="secondary", use_container_width=True):
                     abrir = num
 
@@ -4141,8 +4106,8 @@ def render_consultar_revisar():
                 f"<tr{row_cls}>"
                 f"<td><span class='ucn-sol-id'>#{esc(r['numero_solicitud'])}</span></td>"
                 f"<td><strong>{esc(r['Estudiante'])}</strong></td>"
-                f"<td>📅 {esc(f_ent)}</td>"
-                f"<td>📎 {n_ant}</td>"
+                f"<td>{esc(f_ent)}</td>"
+                f"<td>{n_ant}</td>"
                 f"<td>{badge_estado_html(r['Estado'])}</td>"
                 f"</tr>"
             )
@@ -4191,7 +4156,7 @@ def render_consultar_revisar():
                 </div>
                 <div class="ucn-soft-box" style="margin-bottom:12px;">
                     <div class="ucn-soft-box-title" style="font-size:14px;">
-                        📎 {len(lista_resp)} antecedente(s) · {esc(primera['tipo_documento'] or 'Sin tipo de documento')}
+                        {len(lista_resp)} antecedente(s) · {esc(primera['tipo_documento'] or 'Sin tipo de documento')}
                     </div>
                     <div class="ucn-soft-box-sub">
                         Solicitud recibida el {esc(f_ing_txt)}
@@ -4776,7 +4741,6 @@ def id_google_sheet(url: str):
     return m.group(1) if m else None
 
 
-@cargando()
 def descargar_google_sheet(url: str):
     """Devuelve (contenido, nombre_archivo, None) o (None, None, mensaje_de_error)."""
     sid = id_google_sheet(url)
@@ -4930,7 +4894,7 @@ def render_cargar_planilla():
         render_aviso_correo()
         if res.get("docentes_nuevos"):
             st.markdown(
-                f'<div class="ucn-strip-info">🆕 Se crearon {len(res["docentes_nuevos"])} cuenta(s) docente sin datos de acceso: '
+                f'<div class="ucn-strip-info">Se crearon {len(res["docentes_nuevos"])} cuenta(s) docente sin datos de acceso: '
                 f'{esc(", ".join(res["docentes_nuevos"]))}. Complétalas en «Docentes».</div>',
                 unsafe_allow_html=True,
             )
@@ -4938,7 +4902,7 @@ def render_cargar_planilla():
             st.markdown(
                 f"""
                 <span class="ucn-solid-card"></span>
-                <div style="font-size:18px;font-weight:700;color:#003A70;margin-bottom:6px;">📄 {esc(res['archivo'])}</div>
+                <div style="font-size:18px;font-weight:700;color:#003A70;margin-bottom:6px;">{esc(res['archivo'])}</div>
                 <div style="font-size:14px;color:#334155;line-height:1.6;">
                     Las filas válidas y las asignaciones <strong>Docente → Asignatura / Paralelo</strong> del período
                     <strong>{esc(res['periodo'])}</strong> quedaron incorporadas en el sistema.<br>
@@ -4997,7 +4961,7 @@ def render_cargar_planilla():
         with c2:
             periodo_sel = st.selectbox("Período académico", periodos_opc, key="cp_periodo_sel")
             st.download_button(
-                "⬇️ Plantilla de carga",
+                "Plantilla de carga",
                 data=generar_plantilla_carga(),
                 file_name="plantilla_carga_inasistencias.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -5044,7 +5008,7 @@ def render_cargar_planilla():
                                               else "(máx. una vez por hora)") if cfg_gs.get("modo") == GS_MODO_AUTO \
                 else "enlace recordado, carga manual"
             st.markdown(
-                f'<div class="ucn-strip-info">🔗 Enlace guardado · {esc(detalle)} · período {esc(cfg_gs.get("periodo") or "—")} · '
+                f'<div class="ucn-strip-info">Enlace guardado · {esc(detalle)} · período {esc(cfg_gs.get("periodo") or "—")} · '
                 f'último intento: {esc(_gs_fmt_ts(cfg_gs.get("ultimo_intento")))} · '
                 f'última carga: {esc(_gs_fmt_ts(cfg_gs.get("ultima_carga")))}</div>',
                 unsafe_allow_html=True,
@@ -5082,7 +5046,7 @@ def render_cargar_planilla():
     elif fuente_gs:
         archivo = _FuenteArchivo(fuente_gs["nombre"], fuente_gs["contenido"])
         origen_txt = "carga automática" if fuente_gs.get("auto") else "enlace"
-        st.markdown(f'<div class="ucn-strip-info">🔗 Usando la planilla de Google Sheets ({origen_txt}). '
+        st.markdown(f'<div class="ucn-strip-info">Usando la planilla de Google Sheets ({origen_txt}). '
                     'Revisa la vista previa y confirma la carga.</div>', unsafe_allow_html=True)
     else:
         archivo = None
@@ -5096,7 +5060,7 @@ def render_cargar_planilla():
         return
     df_raw = lectura["df"]
     for aviso in lectura["avisos"]:
-        st.markdown(f'<div class="ucn-strip-info">ℹ️ {esc(aviso)}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="ucn-strip-info">{esc(aviso)}</div>', unsafe_allow_html=True)
 
     if df_raw.empty:
         st.markdown('<div class="ucn-strip-warn">La planilla seleccionada solo contiene encabezados (0 filas de datos).</div>', unsafe_allow_html=True)
@@ -5217,7 +5181,7 @@ def render_cargar_planilla():
         val_txt = "Válida" if not errores_fila else "Error: " + "; ".join(errores_fila)
         vista_previa.append(
             (fila_excel, rut_vis or rut_raw, nom_raw, mail_raw or "—", asig_raw, par_final,
-             (f"{doc_raw} 🆕" if doc_raw and not existe_docente(doc_raw, docentes) else doc_raw) or "—", f_ini.strftime("%d/%m/%Y") if f_ini else texto_celda(row["Fecha inicio"]), f_ter.strftime("%d/%m/%Y") if f_ter else texto_celda(row["Fecha Termino"]), val_txt)
+             (f"{doc_raw} (nuevo)" if doc_raw and not existe_docente(doc_raw, docentes) else doc_raw) or "—", f_ini.strftime("%d/%m/%Y") if f_ini else texto_celda(row["Fecha inicio"]), f_ter.strftime("%d/%m/%Y") if f_ter else texto_celda(row["Fecha Termino"]), val_txt)
         )
         if not errores_fila:
             filas_validas.append(
@@ -5281,71 +5245,70 @@ def render_cargar_planilla():
         n_docentes_antes = len(docentes)
         correos_actualizados = set()
 
-        with cargando():
-            for item in filas_validas:
-                if item["rut_estudiante"] not in mapa_est:
-                    supabase.table("dim_estudiante").upsert(
-                        {
-                            "rut": item["rut_estudiante"],
-                            "nombre_estudiante": item["nombre_estudiante"],
-                            "nombre_carrera": item["carrera"],
-                            "anio_ingreso": date.today().year,
-                            "estado_matricula": "Alumno Regular",
-                            "email": item["email"],
-                        },
-                        on_conflict="rut",
-                    ).execute()
-                    mapa_est[item["rut_estudiante"]] = {"rut": item["rut_estudiante"], "email": item["email"]}
-                    correos_actualizados.add(item["rut_estudiante"])
-                elif item["rut_estudiante"] not in correos_actualizados:
-                    if (mapa_est[item["rut_estudiante"]].get("email") or "").lower() != item["email"]:
-                        supabase.table("dim_estudiante").update({"email": item["email"]}).eq(
-                            "rut", item["rut_estudiante"]
-                        ).execute()
-                    correos_actualizados.add(item["rut_estudiante"])
-
-                if item["docente"]:
-                    asegurar_docente_y_oferta(
-                        item["docente"], periodo_sel, item["id_asignatura"], item["paralelo"], docentes
-                    )
-
-                clave_g = (item["rut_estudiante"], item["fecha_entrega"].isoformat())
-                if clave_g not in mapa_sol:
-                    mapa_sol[clave_g] = obtener_siguiente_numero_solicitud()
-                num_sol = mapa_sol[clave_g]
-
-                id_f_ing = asegurar_fecha_en_dim_tiempo(item["fecha_entrega"])
-
-                registros_insert.append(
+        for item in filas_validas:
+            if item["rut_estudiante"] not in mapa_est:
+                supabase.table("dim_estudiante").upsert(
                     {
-                        "numero_solicitud": num_sol,
-                        "id_fecha_ingreso": id_f_ing,
-                        "id_fecha_resolucion": None,
-                        "fecha_inicio_ausencia": item["fecha_inicio"].isoformat(),
-                        "fecha_termino_ausencia": item["fecha_termino"].isoformat(),
-                        "rut_estudiante": item["rut_estudiante"],
-                        "id_asignatura": item["id_asignatura"],
-                        "paralelo": item["paralelo"],
-                        "estado": "En proceso",  # solo la Jefatura resuelve
-                        "periodo": periodo_sel,
-                        "id_funcionario": id_func,
-                        "dias_tramitacion": None,
-                        "cantidad_documentos_adjuntos": 0,  # los antecedentes se añaden después
-                        "tipo_documento": "Carga masiva",
-                        "nombre_archivo": archivo.name,
-                        "observacion_revision": (
-                            "Importado desde planilla. Pendiente de resolución de la Jefatura."
-                            + (f" La planilla indicaba: {item['estado']}." if item["estado"] != "En proceso" else "")
-                        ),
-                    }
+                        "rut": item["rut_estudiante"],
+                        "nombre_estudiante": item["nombre_estudiante"],
+                        "nombre_carrera": item["carrera"],
+                        "anio_ingreso": date.today().year,
+                        "estado_matricula": "Alumno Regular",
+                        "email": item["email"],
+                    },
+                    on_conflict="rut",
+                ).execute()
+                mapa_est[item["rut_estudiante"]] = {"rut": item["rut_estudiante"], "email": item["email"]}
+                correos_actualizados.add(item["rut_estudiante"])
+            elif item["rut_estudiante"] not in correos_actualizados:
+                if (mapa_est[item["rut_estudiante"]].get("email") or "").lower() != item["email"]:
+                    supabase.table("dim_estudiante").update({"email": item["email"]}).eq(
+                        "rut", item["rut_estudiante"]
+                    ).execute()
+                correos_actualizados.add(item["rut_estudiante"])
+
+            if item["docente"]:
+                asegurar_docente_y_oferta(
+                    item["docente"], periodo_sel, item["id_asignatura"], item["paralelo"], docentes
                 )
 
-            try:
-                supabase.table("hechos_justificacion").insert(registros_insert).execute()
-            except Exception as exc:
-                st.markdown(f'<div class="ucn-strip-err">No se cargó la planilla: {esc(mensaje_error_bd(exc))}</div>',
-                            unsafe_allow_html=True)
-                return
+            clave_g = (item["rut_estudiante"], item["fecha_entrega"].isoformat())
+            if clave_g not in mapa_sol:
+                mapa_sol[clave_g] = obtener_siguiente_numero_solicitud()
+            num_sol = mapa_sol[clave_g]
+
+            id_f_ing = asegurar_fecha_en_dim_tiempo(item["fecha_entrega"])
+
+            registros_insert.append(
+                {
+                    "numero_solicitud": num_sol,
+                    "id_fecha_ingreso": id_f_ing,
+                    "id_fecha_resolucion": None,
+                    "fecha_inicio_ausencia": item["fecha_inicio"].isoformat(),
+                    "fecha_termino_ausencia": item["fecha_termino"].isoformat(),
+                    "rut_estudiante": item["rut_estudiante"],
+                    "id_asignatura": item["id_asignatura"],
+                    "paralelo": item["paralelo"],
+                    "estado": "En proceso",  # solo la Jefatura resuelve
+                    "periodo": periodo_sel,
+                    "id_funcionario": id_func,
+                    "dias_tramitacion": None,
+                    "cantidad_documentos_adjuntos": 0,  # los antecedentes se añaden después
+                    "tipo_documento": "Carga masiva",
+                    "nombre_archivo": archivo.name,
+                    "observacion_revision": (
+                        "Importado desde planilla. Pendiente de resolución de la Jefatura."
+                        + (f" La planilla indicaba: {item['estado']}." if item["estado"] != "En proceso" else "")
+                    ),
+                }
+            )
+
+        try:
+            supabase.table("hechos_justificacion").insert(registros_insert).execute()
+        except Exception as exc:
+            st.markdown(f'<div class="ucn-strip-err">No se cargó la planilla: {esc(mensaje_error_bd(exc))}</div>',
+                        unsafe_allow_html=True)
+            return
 
         conteo_carreras = {}
         for item in filas_validas:
@@ -5419,7 +5382,7 @@ def render_generar_reporte():
         render_banner("Reporte listo", subtitulo_rep)
         render_eciem_nav_pills(total_sol, en_proc)
         st.markdown(
-            f'<div class="ucn-strip-ok">📊 inasistencias_{esc(periodo_sel)}.xlsx · Listo para descargar</div>',
+            f'<div class="ucn-strip-ok">inasistencias_{esc(periodo_sel)}.xlsx · Listo para descargar</div>',
             unsafe_allow_html=True,
         )
 
@@ -5525,7 +5488,7 @@ def render_generar_reporte():
     else:
         b1, b2, b3, _ = st.columns([2.5, 1.9, 1.9, 3.7], gap="small")
         b1.download_button(
-            label="📥 Descargar Excel (.xlsx)",
+            label="Descargar Excel (.xlsx)",
             data=xlsx_bytes,
             file_name=f"inasistencias_{periodo_sel}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -5581,7 +5544,7 @@ def render_gestion_docentes():
         n_inact = len(ids_activables)
         if pendientes_datos:
             st.markdown(
-                f'<div class="ucn-strip-warn">⏳ {len(pendientes_datos)} docente(s) se crearon automáticamente desde '
+                f'<div class="ucn-strip-warn">{len(pendientes_datos)} docente(s) se crearon automáticamente desde '
                 f'solicitudes o planillas y esperan sus datos: {esc(", ".join(d["nombre_docente"] for d in pendientes_datos))}. '
                 f'Selecciónalos abajo, pulsa «Editar cuenta» y completa su correo para activarlos (o autoriza su solicitud de acceso).</div>',
                 unsafe_allow_html=True,
@@ -5653,7 +5616,7 @@ def render_gestion_docentes():
                 f"<td><strong>{esc(d['nombre_docente'])}</strong></td>"
                 f"<td>{esc(d['email'])}</td>"
                 f"<td>{esc(asig_txt)}</td>"
-                f"<td>{'⏳ Pendiente de datos' if docente_pendiente(d) else ('✓ Activo' if d.get('activo') else '✗ Inactivo')}</td>"
+                f"<td>{'Pendiente de datos' if docente_pendiente(d) else ('✓ Activo' if d.get('activo') else '✗ Inactivo')}</td>"
                 f"</tr>"
             )
         st.markdown(
@@ -5686,7 +5649,7 @@ def render_gestion_docentes():
         st.markdown(
             f"**{esc(doc_sel['nombre_docente'])}** · {esc(doc_sel['email'])} · "
             f"{n_asig} asignatura(s) · "
-            f"{'⏳ Pendiente de datos' if docente_pendiente(doc_sel) else ('✓ Activo' if doc_sel.get('activo') else '✗ Inactivo')}"
+            f"{'Pendiente de datos' if docente_pendiente(doc_sel) else ('✓ Activo' if doc_sel.get('activo') else '✗ Inactivo')}"
         )
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
 
@@ -5736,7 +5699,7 @@ def render_gestion_docentes():
                 nuevo_activo = st.checkbox("Cuenta activa", value=st.session_state["edit_doc_activo"], key="edit_activo")
             if es_pend:
                 st.markdown(
-                    '<div class="ucn-strip-info">⏳ Esta cuenta se creó automáticamente. Ingresa su correo institucional '
+                    '<div class="ucn-strip-info">Esta cuenta se creó automáticamente. Ingresa su correo institucional '
                     'y una contraseña para que el docente pueda iniciar sesión.</div>',
                     unsafe_allow_html=True,
                 )
@@ -5960,7 +5923,7 @@ def render_solicitudes_acceso():
         st.markdown(f'<div class="{clase}">{esc(aviso["texto"])}</div>', unsafe_allow_html=True)
         if aviso.get("correo"):
             ok_c, msg_c = aviso["correo"]
-            st.markdown(f'<div class="{"ucn-strip-ok" if ok_c else "ucn-strip-warn"}">{"✉️" if ok_c else "⚠️"} {esc(msg_c)}</div>',
+            st.markdown(f'<div class="{"ucn-strip-ok" if ok_c else "ucn-strip-warn"}">{"" if ok_c else ""} {esc(msg_c)}</div>',
                         unsafe_allow_html=True)
 
     try:
@@ -6033,7 +5996,7 @@ def render_solicitudes_acceso():
                     txt = _etq_corta(it)
                     dueno = curso_ocupado.get(clave)
                     if dueno is not None and dueno != int(vinculo or -1):
-                        txt += f"  ⚠ ya lo dicta {nombre_doc.get(dueno, 'otro docente')}"
+                        txt += f"  ya lo dicta {nombre_doc.get(dueno, 'otro docente')}"
                     return txt
                 aut = st.multiselect("Asignaturas a autorizar", options=list(range(len(items))), default=list(range(len(items))),
                                      format_func=_etq, key=f"sol_aut_{sid}")
