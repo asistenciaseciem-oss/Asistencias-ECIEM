@@ -5741,33 +5741,46 @@ def render_solicitudes_acceso():
             for d in docentes:
                 if docente_pendiente(d):
                     _add(d)
-            opc = [0] + [int(d["id_docente"]) for d in cands]
-            def _fmt(x, cands=cands):
-                if x == 0:
-                    return "Crear docente nuevo"
-                d = next(d for d in cands if int(d["id_docente"]) == x)
-                extra = " (pendiente de datos)" if docente_pendiente(d) else ("" if d.get("activo", True) else " (inactivo)")
-                return f"Vincular a: {d['nombre_docente']} · {d['email']}{extra}"
-            defecto = int(cands[0]["id_docente"]) if cands and (
-                str(cands[0]["email"]).strip().lower() == correo or normalizar_texto_clave(cands[0]["nombre_docente"]) == clave_nom) else 0
-            vinculo = st.selectbox("Cuenta docente", opc, index=opc.index(defecto), format_func=_fmt, key=f"sol_vin_{sid}")
+            def _etq_corta(it):
+                return f"{nombre_asig.get(int(it['id_asignatura']), it['id_asignatura'])} · Par. {str(it['paralelo']).strip().upper()} · {it['periodo']}"
+            st.markdown(
+                '<div style="font-size:13.5px;color:#475569;margin-bottom:6px;"><strong>Solicita:</strong> '
+                + esc("; ".join(_etq_corta(it) for it in items)) + '</div>',
+                unsafe_allow_html=True,
+            )
+            decision = st.radio("Resolución", ["Autorizar", "Rechazar"], index=None, horizontal=True, key=f"sol_dec_{sid}")
 
-            def _etq(i, items=items, vinculo=vinculo):
-                it = items[i]
-                clave = (str(it["periodo"]), int(it["id_asignatura"]), str(it["paralelo"]).strip().upper())
-                txt = f"{nombre_asig.get(clave[1], clave[1])} · Par. {clave[2]} · {clave[0]}"
-                dueno = curso_ocupado.get(clave)
-                if dueno is not None and dueno != int(vinculo or -1):
-                    txt += f"  ⚠ ya lo dicta {nombre_doc.get(dueno, 'otro docente')}"
-                return txt
-            aut = st.multiselect("Asignaturas a autorizar", options=list(range(len(items))), default=list(range(len(items))),
-                                 format_func=_etq, key=f"sol_aut_{sid}")
-            motivo = st.text_input("Motivo del rechazo (opcional)", key=f"sol_mot_{sid}")
-            b1, b2, _ = st.columns([1.6, 1.4, 5.0], gap="small")
-            aprobar = b1.button("✓ Autorizar", type="primary", use_container_width=True, key=f"sol_ok_{sid}")
-            rechazar = b2.button("✗ Rechazar", type="secondary", use_container_width=True, key=f"sol_no_{sid}")
+            vinculo = 0  # 0 = crear docente nuevo
+            if decision == "Autorizar":
+                # El selector de cuenta solo aparece si hay una cuenta existente a la que vincular
+                if cands:
+                    opc = [0] + [int(d["id_docente"]) for d in cands]
+                    def _fmt(x, cands=cands):
+                        if x == 0:
+                            return "Crear docente nuevo"
+                        d = next(d for d in cands if int(d["id_docente"]) == x)
+                        extra = " (pendiente de datos)" if docente_pendiente(d) else ("" if d.get("activo", True) else " (inactivo)")
+                        return f"Vincular a: {d['nombre_docente']} · {d['email']}{extra}"
+                    defecto = int(cands[0]["id_docente"]) if (
+                        str(cands[0]["email"]).strip().lower() == correo or normalizar_texto_clave(cands[0]["nombre_docente"]) == clave_nom) else 0
+                    vinculo = st.selectbox("Cuenta docente", opc, index=opc.index(defecto), format_func=_fmt, key=f"sol_vin_{sid}")
 
-        if aprobar:
+                def _etq(i, items=items, vinculo=vinculo):
+                    it = items[i]
+                    clave = (str(it["periodo"]), int(it["id_asignatura"]), str(it["paralelo"]).strip().upper())
+                    txt = _etq_corta(it)
+                    dueno = curso_ocupado.get(clave)
+                    if dueno is not None and dueno != int(vinculo or -1):
+                        txt += f"  ⚠ ya lo dicta {nombre_doc.get(dueno, 'otro docente')}"
+                    return txt
+                aut = st.multiselect("Asignaturas a autorizar", options=list(range(len(items))), default=list(range(len(items))),
+                                     format_func=_etq, key=f"sol_aut_{sid}")
+            elif decision == "Rechazar":
+                motivo = st.text_input("Motivo del rechazo (opcional)", key=f"sol_mot_{sid}")
+
+            confirmar = st.button("Confirmar", type="primary", disabled=decision is None, key=f"sol_conf_{sid}")
+
+        if confirmar and decision == "Autorizar":
             id_func = st.session_state.usuario["id_funcionario"]
             ok, texto, omitidas = aprobar_solicitud_acceso(sol, vinculo or None, [items[i] for i in aut], docentes, ofertas, id_func)
             res = {"ok": ok, "texto": texto}
@@ -5786,7 +5799,7 @@ def render_solicitudes_acceso():
                 res["correo"] = enviar_notificacion_docente(correo, "Tu acceso docente fue autorizado", lineas)
             st.session_state["msg_solicitud_acceso"] = res
             st.rerun()
-        if rechazar:
+        if confirmar and decision == "Rechazar":
             try:
                 supabase.table(TABLA_SOLICITUDES).update({
                     "estado": "Rechazada",
