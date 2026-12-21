@@ -2234,7 +2234,7 @@ def render_eciem_nav_pills(total_sol: int = 0, en_proc: int = 0):
     pag = st.session_state.pagina
 
     if rol == "Secretaría":
-        c1, c2, c3, c4, c5, c6 = st.columns([1.05, 1.65, 1.95, 1.55, 1.55, 1.35], gap="small")
+        c1, c2, c3, c4, c5, c6, c7 = st.columns([1.0, 1.55, 1.8, 1.45, 1.45, 1.25, 1.55], gap="small")
         c1.markdown('<span class="ucn-nav-marker"></span>', unsafe_allow_html=True)
         if c1.button("🏠 Inicio", type="primary" if pag == "Inicio" else "secondary", use_container_width=True, key="pill_ini"):
             st.session_state.pagina = "Inicio"
@@ -2256,6 +2256,9 @@ def render_eciem_nav_pills(total_sol: int = 0, en_proc: int = 0):
             st.rerun()
         if c6.button("👥 Docentes", type="primary" if pag == "Gestionar docentes" else "secondary", use_container_width=True, key="pill_doc"):
             st.session_state.pagina = "Gestionar docentes"
+            st.rerun()
+        if c7.button(f"🔑 Solicitudes ({contar_solicitudes_pendientes()})", type="primary" if pag == "Solicitudes de acceso" else "secondary", use_container_width=True, key="pill_sol"):
+            st.session_state.pagina = "Solicitudes de acceso"
             st.rerun()
     elif rol == "Jefatura de Carrera":
         c1, c2, c3, _ = st.columns([1.2, 2.2, 1.8, 4.8], gap="small")
@@ -2303,6 +2306,254 @@ defaults = {
 for k, v in defaults.items():
     if k not in st.session_state:
         st.session_state[k] = v
+
+# ==============================================================================
+# SOLICITUDES DE ACCESO DOCENTE (el docente solicita · Secretaría autoriza)
+# ==============================================================================
+TABLA_SOLICITUDES = "solicitud_acceso_docente"
+# Dominios que pueden enviar solicitud. En producción quita "@alumnos.ucn.cl" (solo para pruebas).
+DOMINIOS_SOLICITUD_DOCENTE = ("@ucn.cl", "@alumnos.ucn.cl")
+
+PIE_DOCENTE = ("Mensaje automático del sistema de Gestión de Inasistencias · ECIEM UCN. "
+               "Ante cualquier duda, contacta a la Secretaría de la Escuela.")
+
+def enviar_notificacion_docente(email_docente: str, asunto: str, lineas: list) -> tuple:
+    """Correo al docente. En modo prueba se redirige a NOTIFY_TEST_TO (igual que los avisos a estudiantes)."""
+    email_docente = str(email_docente or "").strip()
+    if not validar_email(email_docente):
+        return False, "No se avisó al docente: su correo no es válido."
+    cfg, motivo = config_desde(_secretos_dict())
+    if not cfg:
+        return False, f"No se envió el correo al docente: {motivo}."
+    destinos = list(dict.fromkeys(cfg["test_to"])) if cfg["mode"] == "prueba" else [email_docente]
+    if not destinos:
+        return False, "No se envió el correo al docente: no hay destinatarios configurados."
+    try:
+        enviar(cfg, construir_mensaje(cfg, asunto, lineas, destinos, pie=PIE_DOCENTE))
+    except Exception as exc:
+        return False, f"No se pudo enviar el correo al docente ({explicar_error(exc)})."
+    sufijo = " (modo prueba)" if cfg["mode"] == "prueba" else ""
+    return True, f"Correo enviado al docente: {', '.join(destinos)}{sufijo}."
+
+@st.cache_data(ttl=15, show_spinner=False)
+def contar_solicitudes_pendientes() -> int:
+    try:
+        r = supabase.table(TABLA_SOLICITUDES).select("id_solicitud", count="exact").eq("estado", "Pendiente").execute()
+        return int(r.count if r.count is not None else len(r.data or []))
+    except Exception:
+        return 0
+
+def ultima_solicitud_docente(correo: str):
+    try:
+        r = (supabase.table(TABLA_SOLICITUDES).select("*").eq("email", correo)
+             .order("id_solicitud", desc=True).limit(1).execute().data)
+    except Exception:
+        return None
+    return r[0] if r else None
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _asignaturas_para_solicitud():
+    try:
+        return (supabase.table("dim_asignatura")
+                .select("id_asignatura,nombre_asignatura,codigo_asignatura,carrera,semestre")
+                .order("carrera").order("semestre").order("id_asignatura").execute().data or [])
+    except Exception:
+        return []
+
+def _fecha_corta(iso) -> str:
+    try:
+        return datetime.strptime(str(iso)[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+    except Exception:
+        return ""
+
+def _boton_logout_google(key: str):
+    if st.button("Cerrar sesión de Google", type="secondary", use_container_width=True, key=key):
+        st.logout()
+
+def _login_google_rechazado(correo_g: str, estado_g: str):
+    """Google autenticó, pero el correo no tiene acceso: muestra la negativa o el formulario de solicitud docente."""
+    if estado_g == "no_verificado":
+        st.markdown('<div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:8px;">Acceso denegado</div>', unsafe_allow_html=True)
+        st.markdown('<div class="ucn-strip-err">Tu correo de Google no está verificado.</div>', unsafe_allow_html=True)
+        _boton_logout_google("btn_logout_google_denegado")
+        return
+
+    perfil_cookie = perfil_desde_cookie()
+    if perfil_cookie in ("Secretaría", "Jefatura de Carrera") or not correo_g.endswith(DOMINIOS_SOLICITUD_DOCENTE):
+        st.markdown('<div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:8px;">Acceso denegado</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="ucn-strip-err">La cuenta {esc(correo_g or "(sin correo)")} no tiene acceso a esta aplicación.</div>', unsafe_allow_html=True)
+        _boton_logout_google("btn_logout_google_denegado")
+        return
+
+    sol = ultima_solicitud_docente(correo_g)
+    if sol and sol.get("estado") == "Pendiente":
+        st.markdown('<div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:8px;">Solicitud en revisión</div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="ucn-strip-info">Enviaste tu solicitud de acceso el {esc(_fecha_corta(sol.get("creada_en")))} con la cuenta '
+            f'<strong>{esc(correo_g)}</strong>. Secretaría la está revisando y te avisará por correo cuando esté resuelta.</div>',
+            unsafe_allow_html=True,
+        )
+        _boton_logout_google("btn_logout_google_pend")
+        return
+
+    st.markdown(
+        """
+        <div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:4px;">Solicitar acceso como docente</div>
+        <div style="font-size:14px;color:#475569;margin-bottom:12px;">Tu cuenta aún no está autorizada. Completa la solicitud: Secretaría la revisará y te avisará por correo.</div>
+        """,
+        unsafe_allow_html=True,
+    )
+    previo = _docente_por_correo(correo_g)
+    if sol and sol.get("estado") == "Rechazada":
+        motivo = str(sol.get("motivo_rechazo") or "").strip()
+        st.markdown(f'<div class="ucn-strip-warn">Tu solicitud anterior fue rechazada{(": " + esc(motivo)) if motivo else "."} Puedes enviar una nueva.</div>', unsafe_allow_html=True)
+    elif previo and not previo.get("activo", True):
+        st.markdown('<div class="ucn-strip-info">Tu cuenta docente está inactiva (por ejemplo, por cierre de período). '
+                    'Envía una nueva solicitud para reactivarla.</div>', unsafe_allow_html=True)
+
+    nombre = st.text_input("Nombre y apellido", value=str(st.user.get("name") or ""), key="sol_nombre")
+    st.text_input("Correo (de tu cuenta Google)", value=correo_g, disabled=True, key="sol_correo")
+    periodo = periodo_vigente_actual()
+    st.caption(f"Período académico: {periodo}")
+    asigs = _asignaturas_para_solicitud()
+    etiquetas = {
+        int(a["id_asignatura"]): f"{a.get('nombre_asignatura','')} ({a.get('codigo_asignatura','')}) · {a.get('carrera','')} · Nivel {a.get('semestre','')}"
+        for a in asigs
+    }
+    sel = st.multiselect("Asignatura(s) que dictas", options=list(etiquetas), format_func=lambda x: etiquetas[x],
+                         key="sol_asigs", help="Se conectan con las justificaciones de tus estudiantes.")
+    paralelos = {}
+    for i in sel:
+        paralelos[i] = st.text_input(f"Paralelo · {etiquetas[i].split(' (')[0]}", value="A", key=f"sol_par_{i}")
+    enviar_sol = st.button("Enviar solicitud", type="primary", use_container_width=True, key="sol_enviar")
+    _boton_logout_google("btn_logout_google_sol")
+
+    if enviar_sol:
+        errores = []
+        if len(nombre.strip().split()) < 2:
+            errores.append("Ingresa tu nombre y apellido.")
+        if not sel:
+            errores.append("Selecciona al menos una asignatura.")
+        if any(not str(paralelos[i]).strip() for i in sel):
+            errores.append("Indica el paralelo de cada asignatura.")
+        if errores:
+            for e in errores:
+                st.markdown(f'<div class="ucn-strip-err">{esc(e)}</div>', unsafe_allow_html=True)
+            return
+        items = [{"periodo": periodo, "id_asignatura": int(i), "paralelo": str(paralelos[i]).strip().upper()} for i in sel]
+        try:
+            supabase.table(TABLA_SOLICITUDES).insert(
+                {"email": correo_g, "nombre_docente": nombre.strip(), "asignaturas": items, "estado": "Pendiente"}
+            ).execute()
+        except Exception as exc:
+            txt = str(exc).lower()
+            if "duplicate" in txt or "23505" in txt:
+                msg = "Ya tienes una solicitud pendiente."
+            elif "does not exist" in txt or "42p01" in txt or "pgrst205" in txt:
+                msg = "El sistema de solicitudes aún no está configurado (falta la tabla en Supabase). Avisa a Secretaría."
+            else:
+                msg = mensaje_error_bd(exc)
+            st.markdown(f'<div class="ucn-strip-err">{esc(msg)}</div>', unsafe_allow_html=True)
+            return
+        contar_solicitudes_pendientes.clear()
+        st.rerun()
+
+def _login_google_autorizado(correo_g: str):
+    """Google autenticó y el correo tiene acceso: entra directo al perfil que corresponde."""
+    # ---- SESIÓN GOOGLE AUTORIZADA: ENTRA DIRECTO A SU PERFIL (SIN VOLVER A PREGUNTAR) ----
+    permitidos = perfiles_permitidos(correo_g)
+    perfil_cookie = perfil_desde_cookie()  # perfil tocado antes de ir a Google (si el navegador lo guardó)
+
+    if st.button("Usar otra cuenta", type="secondary", use_container_width=True, key="btn_logout_google"):
+        st.logout()
+
+    if perfil_cookie and perfil_cookie not in permitidos:
+        st.markdown(
+            f'<div class="ucn-strip-err">El correo {esc(correo_g)} no tiene acceso al perfil «{esc(perfil_cookie)}».</div>',
+            unsafe_allow_html=True,
+        )
+        return
+
+    if perfil_cookie:
+        perfil = perfil_cookie
+    elif len(permitidos) == 1:
+        perfil = permitidos[0]
+    else:
+        # Solo si el mismo correo está en varios perfiles y no se pudo recordar el elegido.
+        st.markdown("<div style='font-size:22px;font-weight:700;color:#0F172A;margin:8px 0;'>Elige tu perfil</div>",
+                    unsafe_allow_html=True)
+        cols = st.columns(len(permitidos), gap="small")
+        for i, p in enumerate(permitidos):
+            if cols[i].button(p, type="secondary", use_container_width=True, key=f"btn_pick_{i}"):
+                st.session_state.perfil_login = p
+                st.session_state["perfil_confirmado"] = p
+                st.rerun()
+        perfil = st.session_state.get("perfil_confirmado")
+        if perfil not in permitidos:
+            return
+
+    st.session_state.perfil_login = perfil
+    st.markdown(
+        f"""
+        <div style="font-size:22px;font-weight:700;color:#0F172A;margin:8px 0 4px;">Verificando acceso…</div>
+        <div style="font-size:14px;color:#475569;margin-bottom:8px;">{esc(correo_g)} · Perfil: <strong>{esc(perfil)}</strong></div>
+        """,
+        unsafe_allow_html=True,
+    )
+    ingresar = True
+
+    # Revalida en el momento de entrar (defensa en profundidad)
+    correo_g, estado_g = usuario_google_actual()
+    if estado_g != "ok" or perfil not in perfiles_permitidos(correo_g):
+        st.rerun()
+
+    nombre_google = str(st.user.get("name") or correo_g)
+
+    if perfil == "Docente":
+        doc = docente_confirmado(correo_g)
+        if not doc:
+            st.markdown('<div class="ucn-strip-err">Tu correo aún no está confirmado como docente. '
+                        'Pide a Secretaría que lo registre en «Gestionar docentes».</div>', unsafe_allow_html=True)
+            return
+        st.session_state.usuario = {
+            "id_funcionario": doc["id_docente"],
+            "nombre_funcionario": doc["nombre_docente"],
+            "rol": "Docente",
+            "email": correo_g,
+        }
+        st.session_state.doc_curso_activo = "TODOS"
+        st.session_state.pagina = "Portal Docente"
+        st.rerun()
+    else:
+        try:
+            res = supabase.table(TABLA_FUNCIONARIOS).select("*").eq("email", correo_g).eq("rol", perfil).execute().data
+        except Exception as exc:
+            st.markdown(f'<div class="ucn-strip-err">No se pudo verificar el perfil: {esc(mensaje_error_bd(exc))}</div>', unsafe_allow_html=True)
+            return
+        if not res:
+            st.markdown(f'<div class="ucn-strip-err">Tu correo no tiene el perfil «{esc(perfil)}» registrado en el sistema.</div>', unsafe_allow_html=True)
+            return
+        user = res[0]
+        if user.get("activo") is False:
+            st.markdown('<div class="ucn-strip-err">Tu cuenta se encuentra inactiva.</div>', unsafe_allow_html=True)
+            return
+        sesion = {
+            "id_funcionario": user["id_funcionario"],
+            "nombre_funcionario": user.get("nombre_funcionario") or nombre_google,
+            "rol": user.get("rol", perfil),
+            "email": correo_g,
+        }
+        if perfil == "Jefatura de Carrera":
+            carrera = CARRERA_GOOGLE_PRUEBA.get(correo_g)
+            if not carrera:
+                st.markdown('<div class="ucn-strip-err">Tu cuenta de Jefatura no tiene una carrera asignada.</div>', unsafe_allow_html=True)
+                return
+            sesion["carrera"] = carrera
+        st.session_state.usuario = sesion
+        st.session_state.pagina = "Inicio"
+        st.rerun()
+
+
 
 # ==============================================================================
 # PANTALLA 01: INICIAR SESIÓN (SECRETARÍA / JEFATURA / DOCENTE + REGISTRO)
@@ -2414,152 +2665,131 @@ def render_login():
             st.markdown('<span class="ucn-solid-card"></span>', unsafe_allow_html=True)
 
             correo_g, estado_g = usuario_google_actual()
-
-            # ---- SIN SESIÓN GOOGLE: 1) ELEGIR PERFIL  2) BOTÓN GOOGLE ----
-            if estado_g == "sin_sesion":
-                st.markdown(
-                    """
-                    <div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:4px;">Iniciar sesión</div>
-                    <div style="font-size:14px;color:#475569;margin-bottom:16px;">Selecciona tu perfil y luego ingresa con tu cuenta Google institucional.</div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                p1, p2, p3 = st.columns(3, gap="small")
-                perfil = st.session_state.perfil_login
-                if perfil not in PERFILES_LOGIN:
-                    perfil = st.session_state.perfil_login = "Secretaría"
-                with p1:
-                    if st.button("Secretaría", type="primary" if perfil == "Secretaría" else "secondary", use_container_width=True, key="btn_p_sec"):
-                        st.session_state.perfil_login = "Secretaría"
-                        st.rerun()
-                with p2:
-                    if st.button("Jefatura", type="primary" if perfil == "Jefatura de Carrera" else "secondary", use_container_width=True, key="btn_p_jef"):
-                        st.session_state.perfil_login = "Jefatura de Carrera"
-                        st.rerun()
-                with p3:
-                    if st.button("Docente", type="primary" if perfil == "Docente" else "secondary", use_container_width=True, key="btn_p_doc"):
-                        st.session_state.perfil_login = "Docente"
-                        st.rerun()
-
-                guardar_perfil_en_cookie(perfil)  # se recuerda tras el viaje a Google
-                st.markdown(
-                    f"<div style='height:6px;'></div><div style='font-size:13.5px;color:#475569;margin-bottom:8px;'>"
-                    f"Ingresarás como <strong>{esc(perfil)}</strong>.</div>",
-                    unsafe_allow_html=True,
-                )
-                st.markdown(css_boton_google("btn_login_google"), unsafe_allow_html=True)
-                if st.button("Sign in with Google", use_container_width=True, key="btn_login_google"):
-                    st.login("google")
+            if estado_g == "ok":
+                _login_google_autorizado(correo_g)
                 return
-
-            # ---- SESIÓN GOOGLE NO PERMITIDA ----
             if estado_g in ("no_autorizado", "no_verificado"):
-                msg = ("Tu correo de Google no está verificado." if estado_g == "no_verificado"
-                       else f"La cuenta {correo_g or '(sin correo)'} no tiene acceso a esta aplicación. "
-                            "Si eres docente, pide a Secretaría que registre y confirme tu correo institucional.")
-                st.markdown(
-                    """
-                    <div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:4px;">Acceso denegado</div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                st.markdown(f'<div class="ucn-strip-err">{esc(msg)}</div>', unsafe_allow_html=True)
-                if st.button("Cerrar sesión de Google", type="secondary", use_container_width=True, key="btn_logout_google_denegado"):
-                    st.logout()
+                _login_google_rechazado(correo_g, estado_g)
                 return
 
-            # ---- SESIÓN GOOGLE AUTORIZADA: ENTRA DIRECTO A SU PERFIL (SIN VOLVER A PREGUNTAR) ----
-            permitidos = perfiles_permitidos(correo_g)
-            perfil_cookie = perfil_desde_cookie()  # perfil tocado antes de ir a Google (si el navegador lo guardó)
-
-            if st.button("Usar otra cuenta", type="secondary", use_container_width=True, key="btn_logout_google"):
-                st.logout()
-
-            if perfil_cookie and perfil_cookie not in permitidos:
-                st.markdown(
-                    f'<div class="ucn-strip-err">El correo {esc(correo_g)} no tiene acceso al perfil «{esc(perfil_cookie)}».</div>',
-                    unsafe_allow_html=True,
-                )
-                return
-
-            if perfil_cookie:
-                perfil = perfil_cookie
-            elif len(permitidos) == 1:
-                perfil = permitidos[0]
-            else:
-                # Solo si el mismo correo está en varios perfiles y no se pudo recordar el elegido.
-                st.markdown("<div style='font-size:22px;font-weight:700;color:#0F172A;margin:8px 0;'>Elige tu perfil</div>",
-                            unsafe_allow_html=True)
-                cols = st.columns(len(permitidos), gap="small")
-                for i, p in enumerate(permitidos):
-                    if cols[i].button(p, type="secondary", use_container_width=True, key=f"btn_pick_{i}"):
-                        st.session_state.perfil_login = p
-                        st.session_state["perfil_confirmado"] = p
-                        st.rerun()
-                perfil = st.session_state.get("perfil_confirmado")
-                if perfil not in permitidos:
-                    return
-
-            st.session_state.perfil_login = perfil
+            # ---- INICIO DE SESIÓN ----
             st.markdown(
-                f"""
-                <div style="font-size:22px;font-weight:700;color:#0F172A;margin:8px 0 4px;">Verificando acceso…</div>
-                <div style="font-size:14px;color:#475569;margin-bottom:8px;">{esc(correo_g)} · Perfil: <strong>{esc(perfil)}</strong></div>
+                """
+                <div style="font-size:26px;font-weight:700;color:#0F172A;margin-bottom:4px;">Iniciar sesión</div>
+                <div style="font-size:14px;color:#475569;margin-bottom:16px;">Selecciona tu perfil para continuar.</div>
                 """,
                 unsafe_allow_html=True,
             )
-            ingresar = True
 
-            # Revalida en el momento de entrar (defensa en profundidad)
-            correo_g, estado_g = usuario_google_actual()
-            if estado_g != "ok" or perfil not in perfiles_permitidos(correo_g):
-                st.rerun()
+            p1, p2, p3 = st.columns(3, gap="small")
+            perfil = st.session_state.perfil_login
+            with p1:
+                if st.button("Secretaría", type="primary" if perfil == "Secretaría" else "secondary", use_container_width=True, key="btn_p_sec"):
+                    st.session_state.perfil_login = "Secretaría"
+                    st.rerun()
+            with p2:
+                if st.button("Jefatura", type="primary" if perfil == "Jefatura de Carrera" else "secondary", use_container_width=True, key="btn_p_jef"):
+                    st.session_state.perfil_login = "Jefatura de Carrera"
+                    st.rerun()
+            with p3:
+                if st.button("Docente", type="primary" if perfil == "Docente" else "secondary", use_container_width=True, key="btn_p_doc"):
+                    st.session_state.perfil_login = "Docente"
+                    st.rerun()
 
-            nombre_google = str(st.user.get("name") or correo_g)
+            st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+
+            if perfil == "Secretaría":
+                placeholder_correo = "secretaria.iicg@ucn.cl"
+            elif perfil == "Jefatura de Carrera":
+                placeholder_correo = "jc.iicg.cqbo@ucn.cl"
+            else:
+                placeholder_correo = "carlos.silva@ucn.cl"
+
+            with st.form("form_login_ucn", border=False):
+                correo = st.text_input("Correo institucional", placeholder=placeholder_correo)
+                contrasena = st.text_input("Contraseña", type="password", placeholder="Ingresa tu contraseña")
+                st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+                ingresar = st.form_submit_button("Ingresar", type="primary", use_container_width=True)
 
             if perfil == "Docente":
-                doc = docente_confirmado(correo_g)
-                if not doc:
-                    st.markdown('<div class="ucn-strip-err">Tu correo aún no está confirmado como docente. '
-                                'Pide a Secretaría que lo registre en «Gestionar docentes».</div>', unsafe_allow_html=True)
+                st.markdown(
+                    '<div class="ucn-strip-info">¿Primera vez como docente? Usa «Sign in with Google» más abajo y envía tu '
+                    'solicitud: Secretaría debe autorizar tu cuenta antes de que puedas entrar.</div>',
+                    unsafe_allow_html=True,
+                )
+
+            ph_err = st.container()  # aquí salen los errores del login con contraseña
+
+            # ---- OPCIÓN GOOGLE (debajo del login clásico) ----
+            st.markdown(
+                "<div style='display:flex;align-items:center;gap:10px;margin:16px 0 10px;color:#64748B;font-size:13px;'>"
+                "<div style='flex:1;height:1px;background:#E2E8F0;'></div>o continúa con"
+                "<div style='flex:1;height:1px;background:#E2E8F0;'></div></div>",
+                unsafe_allow_html=True,
+            )
+            guardar_perfil_en_cookie(perfil)  # se recuerda el perfil elegido tras el viaje a Google
+            st.markdown(css_boton_google("btn_login_google"), unsafe_allow_html=True)
+            if st.button("Sign in with Google", use_container_width=True, key="btn_login_google"):
+                st.login("google")
+            st.markdown(
+                f"<div style='font-size:12.5px;color:#64748B;margin-top:6px;text-align:center;'>"
+                f"Con Google ingresarás como <strong>{esc(perfil)}</strong>.</div>",
+                unsafe_allow_html=True,
+            )
+
+            if ingresar:
+                mail_clean = correo.strip().lower()
+                if not mail_clean or not validar_email(mail_clean):
+                    ph_err.markdown('<div class="ucn-strip-err">Ingresa un correo válido.</div>', unsafe_allow_html=True)
                     return
-                st.session_state.usuario = {
-                    "id_funcionario": doc["id_docente"],
-                    "nombre_funcionario": doc["nombre_docente"],
-                    "rol": "Docente",
-                    "email": correo_g,
-                }
-                st.session_state.doc_curso_activo = "TODOS"
-                st.session_state.pagina = "Portal Docente"
-                st.rerun()
-            else:
-                try:
-                    res = supabase.table(TABLA_FUNCIONARIOS).select("*").eq("email", correo_g).eq("rol", perfil).execute().data
-                except Exception as exc:
-                    st.markdown(f'<div class="ucn-strip-err">No se pudo verificar el perfil: {esc(mensaje_error_bd(exc))}</div>', unsafe_allow_html=True)
-                    return
-                if not res:
-                    st.markdown(f'<div class="ucn-strip-err">Tu correo no tiene el perfil «{esc(perfil)}» registrado en el sistema.</div>', unsafe_allow_html=True)
-                    return
-                user = res[0]
-                if user.get("activo") is False:
-                    st.markdown('<div class="ucn-strip-err">Tu cuenta se encuentra inactiva.</div>', unsafe_allow_html=True)
-                    return
-                sesion = {
-                    "id_funcionario": user["id_funcionario"],
-                    "nombre_funcionario": user.get("nombre_funcionario") or nombre_google,
-                    "rol": user.get("rol", perfil),
-                    "email": correo_g,
-                }
-                if perfil == "Jefatura de Carrera":
-                    carrera = CARRERA_GOOGLE_PRUEBA.get(correo_g)
-                    if not carrera:
-                        st.markdown('<div class="ucn-strip-err">Tu cuenta de Jefatura no tiene una carrera asignada.</div>', unsafe_allow_html=True)
+
+                if perfil == "Docente":
+                    # La contraseña se verifica dentro de Supabase (hash bcrypt), nunca se lee desde la app
+                    try:
+                        res = supabase.rpc("login_docente", {"p_email": mail_clean, "p_contrasena": contrasena}).execute()
+                    except Exception:
+                        ph_err.markdown('<div class="ucn-strip-err">No se pudo verificar el acceso. Intenta de nuevo.</div>', unsafe_allow_html=True)
                         return
-                    sesion["carrera"] = carrera
-                st.session_state.usuario = sesion
-                st.session_state.pagina = "Inicio"
-                st.rerun()
+                    if not res.data:
+                        ph_err.markdown('<div class="ucn-strip-err">Correo o contraseña incorrectos.</div>', unsafe_allow_html=True)
+                        return
+                    if not res.data[0].get("activo", True):
+                        ph_err.markdown('<div class="ucn-strip-err">Tu cuenta docente se encuentra inactiva.</div>', unsafe_allow_html=True)
+                        return
+                    doc = res.data[0]
+                    st.session_state.usuario = {
+                        "id_funcionario": doc["id_docente"],
+                        "nombre_funcionario": doc["nombre_docente"],
+                        "rol": "Docente",
+                        "email": doc["email"],
+                    }
+                    st.session_state.doc_curso_activo = "TODOS"
+                    st.session_state.pagina = "Portal Docente"
+                    st.rerun()
+                else:
+                    try:
+                        res = supabase.rpc(
+                            "login_funcionario", {"p_email": mail_clean, "p_rol": perfil, "p_contrasena": contrasena}
+                        ).execute()
+                    except Exception:
+                        ph_err.markdown('<div class="ucn-strip-err">No se pudo verificar el acceso. Intenta de nuevo.</div>', unsafe_allow_html=True)
+                        return
+                    if not res.data:
+                        ph_err.markdown('<div class="ucn-strip-err">Usuario o contraseña incorrectos.</div>', unsafe_allow_html=True)
+                        return
+                    user = res.data[0]
+                    if user["rol"] == "Jefatura de Carrera" and not carrera_del_usuario(user):
+                        ph_err.markdown('<div class="ucn-strip-err">Tu cuenta de Jefatura no tiene una carrera asignada. '
+                                    'Pide al administrador que la agregue.</div>', unsafe_allow_html=True)
+                        return
+                    st.session_state.usuario = {
+                        "id_funcionario": user["id_funcionario"],
+                        "nombre_funcionario": user["nombre_funcionario"],
+                        "rol": user["rol"],
+                        "email": user["email"],
+                    }
+                    st.session_state.pagina = "Inicio"
+                    st.rerun()
 
 # ==============================================================================
 # PORTAL DOCENTE (CERO FILTROS COMPLEJOS: SOLO SUS CURSOS DEL PERÍODO EN PÍLDORAS)
@@ -5392,6 +5622,206 @@ def render_gestion_docentes():
 
 
 # ==============================================================================
+# SOLICITUDES DE ACCESO DOCENTE · VISTA DE SECRETARÍA
+# ==============================================================================
+def aprobar_solicitud_acceso(sol: dict, vinculo_id, items_aut: list, docentes: list, ofertas: list, id_func):
+    """Crea o activa la cuenta del docente, le asigna los cursos autorizados y cierra la solicitud.
+    Devuelve (ok, texto, omitidas)."""
+    correo = str(sol["email"]).strip().lower()
+    for d in docentes:
+        if str(d["email"]).strip().lower() == correo and int(d["id_docente"]) != int(vinculo_id or -1):
+            return False, "Ya existe otra cuenta docente con ese correo. Vincula la solicitud a esa cuenta.", []
+    try:
+        if vinculo_id:
+            supabase.table("dim_docente").update({"email": correo, "activo": True}).eq("id_docente", int(vinculo_id)).execute()
+            id_doc = int(vinculo_id)
+        else:
+            ins = supabase.table("dim_docente").insert({
+                "nombre_docente": str(sol["nombre_docente"]).strip(),
+                "email": correo,
+                "contrasena": uuid.uuid4().hex,  # no se usa: el acceso es con Google
+                "activo": True,
+            }).execute()
+            id_doc = int(ins.data[0]["id_docente"])
+    except Exception as exc:
+        return False, mensaje_error_bd(exc), []
+
+    ocupado = {(str(o["periodo"]), int(o["id_asignatura"]), str(o["paralelo"]).strip().upper()): int(o["id_docente"]) for o in ofertas}
+    omitidas = []
+    for it in items_aut:
+        clave = (str(it["periodo"]), int(it["id_asignatura"]), str(it["paralelo"]).strip().upper())
+        dueno = ocupado.get(clave)
+        if dueno == id_doc:
+            continue
+        if dueno is not None:
+            omitidas.append(clave)
+            continue
+        try:
+            supabase.table("oferta_docente").insert({
+                "periodo": clave[0], "id_asignatura": clave[1], "paralelo": clave[2], "id_docente": id_doc,
+            }).execute()
+        except Exception:
+            omitidas.append(clave)
+    try:
+        supabase.table(TABLA_SOLICITUDES).update({
+            "estado": "Aprobada",
+            "resuelta_en": datetime.now(ZoneInfo("America/Santiago")).isoformat(),
+            "resuelta_por": int(id_func),
+        }).eq("id_solicitud", sol["id_solicitud"]).execute()
+    except Exception as exc:
+        return False, f"La cuenta quedó lista, pero no se pudo cerrar la solicitud: {mensaje_error_bd(exc)}", omitidas
+    _docente_por_correo.clear()
+    contar_solicitudes_pendientes.clear()
+    return True, "Solicitud aprobada.", omitidas
+
+def render_solicitudes_acceso():
+    if st.session_state.usuario["rol"] != "Secretaría":
+        st.session_state.pagina = "Inicio"
+        st.rerun()
+
+    df_all = cargar_hechos_detallados()
+    asignaturas, _est, docentes, ofertas = cargar_catalogos()
+    total_sol = df_all["numero_solicitud"].nunique() if not df_all.empty else 0
+    en_proc = df_all[df_all["estado"] == "En proceso"]["numero_solicitud"].nunique() if not df_all.empty else 0
+    nombre_asig = {int(a["id_asignatura"]): a["nombre_asignatura"] for a in asignaturas}
+    curso_ocupado = {(str(o["periodo"]), int(o["id_asignatura"]), str(o["paralelo"]).strip().upper()): int(o["id_docente"]) for o in ofertas}
+    nombre_doc = {int(d["id_docente"]): d["nombre_docente"] for d in docentes}
+
+    render_topbar("Inicio")
+    render_banner("Solicitudes de acceso docente",
+                  "Autoriza o rechaza a los docentes que entraron con Google y aún no tienen cuenta.", tag="Docentes")
+    render_eciem_nav_pills(total_sol, en_proc)
+
+    aviso = st.session_state.pop("msg_solicitud_acceso", None)
+    if aviso:
+        clase = "ucn-strip-ok" if aviso["ok"] else "ucn-strip-err"
+        st.markdown(f'<div class="{clase}">{esc(aviso["texto"])}</div>', unsafe_allow_html=True)
+        if aviso.get("correo"):
+            ok_c, msg_c = aviso["correo"]
+            st.markdown(f'<div class="{"ucn-strip-ok" if ok_c else "ucn-strip-warn"}">{"✉️" if ok_c else "⚠️"} {esc(msg_c)}</div>',
+                        unsafe_allow_html=True)
+
+    try:
+        pend = supabase.table(TABLA_SOLICITUDES).select("*").eq("estado", "Pendiente").order("id_solicitud").execute().data or []
+        hist = (supabase.table(TABLA_SOLICITUDES).select("*").neq("estado", "Pendiente")
+                .order("id_solicitud", desc=True).limit(15).execute().data or [])
+    except Exception as exc:
+        st.markdown(f'<div class="ucn-strip-err">No se pudo leer la tabla de solicitudes ({esc(type(exc).__name__)}). '
+                    f'¿Ya ejecutaste el SQL «{esc(TABLA_SOLICITUDES)}» en Supabase?</div>', unsafe_allow_html=True)
+        return
+
+    st.markdown(f'<div class="ucn-section-title">Pendientes ({len(pend)})</div>', unsafe_allow_html=True)
+    if not pend:
+        st.markdown('<div class="ucn-strip-info">No hay solicitudes pendientes.</div>', unsafe_allow_html=True)
+
+    for sol in pend:
+        sid = int(sol["id_solicitud"])
+        correo = str(sol["email"]).strip().lower()
+        items = list(sol.get("asignaturas") or [])
+        with st.container(border=True):
+            st.markdown('<span class="ucn-solid-card"></span>', unsafe_allow_html=True)
+            st.markdown(
+                f'<div style="font-size:18px;font-weight:700;color:#003A70;">{esc(sol["nombre_docente"])}</div>'
+                f'<div style="font-size:13.5px;color:#475569;margin-bottom:8px;">{esc(correo)} · enviada el {esc(_fecha_corta(sol.get("creada_en")))}</div>',
+                unsafe_allow_html=True,
+            )
+            # cuenta existente a la que se puede vincular (evita duplicar docentes creados desde planillas)
+            clave_nom = normalizar_texto_clave(sol["nombre_docente"])
+            cands, vistos = [], set()
+            def _add(d):
+                if int(d["id_docente"]) not in vistos:
+                    vistos.add(int(d["id_docente"]))
+                    cands.append(d)
+            for d in docentes:
+                if str(d["email"]).strip().lower() == correo:
+                    _add(d)
+            for d in docentes:
+                if normalizar_texto_clave(d["nombre_docente"]) == clave_nom:
+                    _add(d)
+            for d in docentes:
+                if docente_pendiente(d):
+                    _add(d)
+            opc = [0] + [int(d["id_docente"]) for d in cands]
+            def _fmt(x, cands=cands):
+                if x == 0:
+                    return "Crear docente nuevo"
+                d = next(d for d in cands if int(d["id_docente"]) == x)
+                extra = " (pendiente de datos)" if docente_pendiente(d) else ("" if d.get("activo", True) else " (inactivo)")
+                return f"Vincular a: {d['nombre_docente']} · {d['email']}{extra}"
+            defecto = int(cands[0]["id_docente"]) if cands and (
+                str(cands[0]["email"]).strip().lower() == correo or normalizar_texto_clave(cands[0]["nombre_docente"]) == clave_nom) else 0
+            vinculo = st.selectbox("Cuenta docente", opc, index=opc.index(defecto), format_func=_fmt, key=f"sol_vin_{sid}")
+
+            def _etq(i, items=items, vinculo=vinculo):
+                it = items[i]
+                clave = (str(it["periodo"]), int(it["id_asignatura"]), str(it["paralelo"]).strip().upper())
+                txt = f"{nombre_asig.get(clave[1], clave[1])} · Par. {clave[2]} · {clave[0]}"
+                dueno = curso_ocupado.get(clave)
+                if dueno is not None and dueno != int(vinculo or -1):
+                    txt += f"  ⚠ ya lo dicta {nombre_doc.get(dueno, 'otro docente')}"
+                return txt
+            aut = st.multiselect("Asignaturas a autorizar", options=list(range(len(items))), default=list(range(len(items))),
+                                 format_func=_etq, key=f"sol_aut_{sid}")
+            motivo = st.text_input("Motivo del rechazo (opcional)", key=f"sol_mot_{sid}")
+            b1, b2, _ = st.columns([1.6, 1.4, 5.0], gap="small")
+            aprobar = b1.button("✓ Autorizar", type="primary", use_container_width=True, key=f"sol_ok_{sid}")
+            rechazar = b2.button("✗ Rechazar", type="secondary", use_container_width=True, key=f"sol_no_{sid}")
+
+        if aprobar:
+            id_func = st.session_state.usuario["id_funcionario"]
+            ok, texto, omitidas = aprobar_solicitud_acceso(sol, vinculo or None, [items[i] for i in aut], docentes, ofertas, id_func)
+            res = {"ok": ok, "texto": texto}
+            if ok:
+                if omitidas:
+                    res["texto"] = ("Solicitud aprobada. No se asignaron " + str(len(omitidas)) +
+                                    " curso(s) porque ya los dicta otro docente; ajústalos en «Docentes».")
+                lineas = [
+                    f"Hola {sol['nombre_docente']},",
+                    "Secretaría autorizó tu acceso al sistema de Gestión de Inasistencias.",
+                    f"Ya puedes ingresar con tu cuenta Google institucional ({correo}) en la opción «Docente».",
+                    "Asignaturas habilitadas: " + (", ".join(
+                        f"{nombre_asig.get(int(items[i]['id_asignatura']), items[i]['id_asignatura'])} (Par. {items[i]['paralelo']})"
+                        for i in aut) or "— (Secretaría las asignará)"),
+                ]
+                res["correo"] = enviar_notificacion_docente(correo, "Tu acceso docente fue autorizado", lineas)
+            st.session_state["msg_solicitud_acceso"] = res
+            st.rerun()
+        if rechazar:
+            try:
+                supabase.table(TABLA_SOLICITUDES).update({
+                    "estado": "Rechazada",
+                    "motivo_rechazo": motivo.strip() or None,
+                    "resuelta_en": datetime.now(ZoneInfo("America/Santiago")).isoformat(),
+                    "resuelta_por": int(st.session_state.usuario["id_funcionario"]),
+                }).eq("id_solicitud", sid).execute()
+                contar_solicitudes_pendientes.clear()
+                lineas = [f"Hola {sol['nombre_docente']},",
+                          "Secretaría no pudo autorizar tu solicitud de acceso docente."]
+                if motivo.strip():
+                    lineas.append(f"Motivo: {motivo.strip()}")
+                lineas.append("Si crees que es un error, contacta a Secretaría o envía una nueva solicitud.")
+                st.session_state["msg_solicitud_acceso"] = {
+                    "ok": True, "texto": f"Solicitud de {sol['nombre_docente']} rechazada.",
+                    "correo": enviar_notificacion_docente(correo, "Tu solicitud de acceso docente fue rechazada", lineas),
+                }
+            except Exception as exc:
+                st.session_state["msg_solicitud_acceso"] = {"ok": False, "texto": f"No se pudo rechazar: {mensaje_error_bd(exc)}"}
+            st.rerun()
+
+    if hist:
+        st.markdown('<div class="ucn-section-title">Resueltas recientemente</div>', unsafe_allow_html=True)
+        filas = "".join(
+            f"<tr><td>{esc(h['nombre_docente'])}</td><td>{esc(h['email'])}</td>"
+            f"<td>{'✓ Aprobada' if h['estado'] == 'Aprobada' else '✗ Rechazada'}</td>"
+            f"<td>{esc(_fecha_corta(h.get('resuelta_en')))}</td></tr>" for h in hist
+        )
+        st.markdown(
+            f'<div class="ucn-table-wrap"><table class="ucn-table"><thead><tr><th>Docente</th><th>Correo</th><th>Resultado</th><th>Fecha</th></tr></thead>'
+            f'<tbody>{filas}</tbody></table></div>', unsafe_allow_html=True)
+    st.caption("Para quitar el acceso al terminar el período, desactiva las cuentas en «Docentes». "
+               "Quien vuelva a necesitar acceso envía una nueva solicitud.")
+
+# ==============================================================================
 # ENRUTADOR PRINCIPAL
 # ==============================================================================
 if st.session_state.usuario is None:
@@ -5412,3 +5842,5 @@ else:
         render_generar_reporte()
     elif pagina == "Gestionar docentes":
         render_gestion_docentes()
+    elif pagina == "Solicitudes de acceso":
+        render_solicitudes_acceso()
