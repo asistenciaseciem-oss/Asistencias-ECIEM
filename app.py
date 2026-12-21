@@ -5173,10 +5173,6 @@ def render_gestion_docentes():
     total_sol = df_all["numero_solicitud"].nunique() if not df_all.empty else 0
     en_proc = df_all[df_all["estado"] == "En proceso"]["numero_solicitud"].nunique() if not df_all.empty else 0
 
-    if st.session_state.pop("limpiar_form_docente", False):
-        for k in ("gd_nom", "gd_mail", "gd_pass", "gd_pass2", "gd_asig", "gd_par"):
-            st.session_state.pop(k, None)
-
     # Curso (período, asignatura, paralelo) -> docente que lo dicta, para evitar choques
     curso_ocupado = {
         (str(o["periodo"]), int(o["id_asignatura"]), str(o["paralelo"]).strip().upper()): int(o["id_docente"])
@@ -5186,7 +5182,7 @@ def render_gestion_docentes():
     nombre_asig_id = {int(a["id_asignatura"]): a["nombre_asignatura"] for a in asignaturas}
 
     render_topbar("Inicio")
-    render_banner("Crear cuenta de docente", "Asigna credenciales de acceso y vincula al profesor con sus asignaturas.")
+    render_banner("Docentes", "Administra las cuentas docentes y sus asignaturas. Las cuentas nuevas se crean al autorizar una solicitud.")
     render_eciem_nav_pills(total_sol, en_proc)
 
     # ---- LISTADO DE DOCENTES (TABLA) ----
@@ -5201,7 +5197,7 @@ def render_gestion_docentes():
             st.markdown(
                 f'<div class="ucn-strip-warn">⏳ {len(pendientes_datos)} docente(s) se crearon automáticamente desde '
                 f'solicitudes o planillas y esperan sus datos: {esc(", ".join(d["nombre_docente"] for d in pendientes_datos))}. '
-                f'Selecciónalos abajo, pulsa «Editar cuenta» y completa su correo y contraseña para activarlos.</div>',
+                f'Selecciónalos abajo, pulsa «Editar cuenta» y completa su correo para activarlos (o autoriza su solicitud de acceso).</div>',
                 unsafe_allow_html=True,
             )
         msg_masivo = st.session_state.pop("msg_docentes_masivo", None)
@@ -5499,126 +5495,6 @@ def render_gestion_docentes():
                 st.session_state.pop("confirmar_eliminar_docente", None)
                 st.session_state["edit_doc_id"] = None
                 st.rerun()
-
-    # ---- FORMULARIO DE CREACIÓN ----
-    with st.container(border=True):
-        st.markdown('<span class="ucn-solid-card"></span>', unsafe_allow_html=True)
-        st.markdown(
-            """
-            <div style="font-size:20px;font-weight:700;color:#003A70;margin-bottom:4px;">Nueva cuenta de docente</div>
-            <div style="font-size:13.5px;color:#475569;margin-bottom:16px;">Al registrar su correo institucional lo confirmas: solo con ese correo el docente podrá entrar con Google. Vincúlalo con una o más asignaturas.</div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        c1, c2 = st.columns(2, gap="medium")
-        with c1:
-            nom_doc = st.text_input("Nombre completo", key="gd_nom", placeholder="Ej.: Carlos Silva")
-            mail_doc = st.text_input("Correo institucional", key="gd_mail", placeholder="carlos.silva@ucn.cl")
-        with c2:
-            periodo_doc = st.selectbox("Período académico", periodos_opc, index=0, key="gd_periodo")
-            par_doc = st.text_input("Paralelo", value="A", key="gd_par", help="Paralelo que dicta en las asignaturas elegidas.")
-
-        st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
-        st.markdown("**Asignaturas a asociar**")
-
-        # Opciones de asignaturas (id, etiqueta)
-        opciones_asig = []
-        for a in asignaturas:
-            label = f"{a.get('nombre_asignatura','')} ({a.get('codigo_asignatura','')}) - {a.get('carrera','')} - Nivel {a.get('semestre','')}"
-            opciones_asig.append((a["id_asignatura"], label))
-
-        asig_sel = st.multiselect(
-            "Selecciona una o más asignaturas",
-            options=[o[0] for o in opciones_asig],
-            format_func=lambda x: next(o[1] for o in opciones_asig if o[0] == x),
-            key="gd_asig",
-            help="El docente tendrá acceso a estas asignaturas en el período seleccionado."
-        )
-
-        crear_btn = st.button("Crear cuenta docente", type="primary", use_container_width=True, key="gd_crear")
-
-    if crear_btn:
-        errores = []
-        if not nom_doc.strip():
-            errores.append("Ingresa el nombre completo.")
-        if not validar_email(mail_doc.strip().lower()):
-            errores.append("Ingresa un correo electrónico válido.")
-        if not asig_sel:
-            errores.append("Selecciona al menos una asignatura.")
-
-        # Verificar correo y nombre duplicados
-        mail_clean = mail_doc.strip().lower()
-        par_doc_l = (par_doc or "").strip().upper()
-        if any(d["email"].lower() == mail_clean for d in docentes):
-            errores.append("Ya existe un docente con ese correo electrónico.")
-        if nom_doc.strip() and existe_docente(nom_doc, docentes):
-            errores.append("Ya existe un docente con ese nombre. Si su cuenta está «pendiente de datos», "
-                           "edítala en vez de crear otra.")
-        if not par_doc_l:
-            errores.append("Ingresa el paralelo (Ej.: A, B, 1).")
-        for id_asig in asig_sel:
-            otro = curso_ocupado.get((str(periodo_doc), int(id_asig), par_doc_l))
-            if otro is not None:
-                errores.append(f"{nombre_asig_id.get(int(id_asig), id_asig)} paralelo {par_doc_l} ya lo dicta "
-                               f"{nombre_docente_id.get(otro, 'otro docente')} en {periodo_doc}.")
-
-        if errores:
-            for e in errores:
-                st.markdown(f'<div class="ucn-strip-err">{esc(e)}</div>', unsafe_allow_html=True)
-        else:
-            id_doc = None
-            try:
-                # Insertar docente
-                ins = supabase.table("dim_docente").insert({
-                    "nombre_docente": nom_doc.strip(),
-                    "email": mail_clean,
-                    "contrasena": uuid.uuid4().hex,  # ya no se usa: el acceso es con Google
-                    "activo": True,
-                }).execute()
-                id_doc = ins.data[0]["id_docente"]
-
-                # Insertar oferta_docente para cada asignatura seleccionada (todas de una vez)
-                supabase.table("oferta_docente").insert([
-                    {"periodo": periodo_doc, "id_asignatura": int(id_asig), "paralelo": par_doc_l, "id_docente": int(id_doc)}
-                    for id_asig in asig_sel
-                ]).execute()
-
-                st.session_state["docente_creado"] = {
-                    "nombre": nom_doc.strip(),
-                    "email": mail_clean,
-                    "asignaturas": len(asig_sel),
-                    "periodo": periodo_doc,
-                }
-                st.session_state["limpiar_form_docente"] = True
-            except Exception as exc:
-                if id_doc is not None:  # deshace la cuenta si fallaron las asignaturas
-                    try:
-                        supabase.table("dim_docente").delete().eq("id_docente", int(id_doc)).execute()
-                    except Exception:
-                        pass
-                st.markdown(f'<div class="ucn-strip-err">No se pudo crear la cuenta: {esc(mensaje_error_bd(exc))}</div>',
-                            unsafe_allow_html=True)
-            if st.session_state.get("limpiar_form_docente"):
-                st.rerun()
-
-    # ---- CONFIRMACIÓN ----
-    if st.session_state.get("docente_creado"):
-        info = st.session_state["docente_creado"]
-        st.markdown(
-            f'<div class="ucn-strip-ok">✓ Cuenta creada para <strong>{esc(info["nombre"])}</strong> '
-            f'({esc(info["email"])}). '
-            f'{info["asignaturas"]} asignatura(s) asociada(s) en período <strong>{esc(info["periodo"])}</strong>.</div>',
-            unsafe_allow_html=True,
-        )
-        b1, b2, _ = st.columns([2.0, 2.0, 6.0])
-        if b1.button("Crear otro docente", type="secondary", key="gd_otro"):
-            st.session_state["docente_creado"] = None
-            st.rerun()
-        if b2.button("Volver al inicio", type="secondary", key="gd_volver"):
-            st.session_state["docente_creado"] = None
-            st.session_state.pagina = "Inicio"
-            st.rerun()
 
 
 # ==============================================================================
