@@ -6062,6 +6062,26 @@ def render_solicitudes_acceso():
 # ==============================================================================
 # ENRUTADOR PRINCIPAL
 # ==============================================================================
+def animar_transicion():
+    """Aparición suave al cambiar de pantalla (no en cada clic dentro de la misma)."""
+    u = st.session_state.usuario
+    clave = "login" if u is None else f'{u["rol"]}-{st.session_state.get("pagina", "")}'
+    # El navegador repite la animación solo cuando cambia su nombre
+    nombre = "entrada-" + "".join(f"{b:02x}" for b in clave.encode("utf-8"))
+    st.markdown(
+        f"""<style>
+        @keyframes {nombre} {{ from {{ opacity: 0; transform: translateY(12px); }}
+                              to {{ opacity: 1; transform: none; }} }}
+        @media (prefers-reduced-motion: no-preference) {{
+            [data-testid="stMainBlockContainer"], .main .block-container {{
+                animation: {nombre} .45s ease-out backwards;
+            }}
+        }}
+        </style>""",
+        unsafe_allow_html=True,
+    )
+
+animar_transicion()
 if st.session_state.usuario is None:
     render_login()
 elif st.session_state.usuario["rol"] == "Docente":
