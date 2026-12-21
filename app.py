@@ -15,6 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from types import SimpleNamespace
 from datetime import date, datetime, timedelta, timezone
 from email import policy as _policy
 from email.message import EmailMessage
@@ -224,7 +225,11 @@ def periodo_de_fecha(f) -> str:
     """Semestre 1 = enero a julio; semestre 2 = agosto a diciembre."""
     return f"{f.year}-{1 if f.month <= 7 else 2}"
 
+MAX_DIAS_JUSTIFICACION = 30  # días corridos; ajustar según el reglamento
+
 def error_periodo(periodo: str, f_ini, f_ter):
+    if (f_ter - f_ini).days + 1 > MAX_DIAS_JUSTIFICACION:
+        return f"La inasistencia supera el máximo de {MAX_DIAS_JUSTIFICACION} días corridos."
     if periodo_de_fecha(f_ini) != str(periodo) or periodo_de_fecha(f_ter) != str(periodo):
         return (f"Las fechas de inasistencia ({f_ini.strftime('%d/%m/%Y')} al {f_ter.strftime('%d/%m/%Y')}) "
                 f"no corresponden al período {periodo} (semestre 1: enero–julio; semestre 2: agosto–diciembre).")
@@ -1358,6 +1363,15 @@ def obtener_siguiente_numero_solicitud() -> int:
         return int(res.data[0]["numero_solicitud"]) + 1
     return 1001
 
+def _todas(consulta, paso: int = 1000) -> list:
+    """Lee todas las filas por tramos: Supabase corta cada respuesta en 1000."""
+    filas = []
+    while True:
+        tramo = consulta().range(len(filas), len(filas) + paso - 1).execute().data or []
+        filas.extend(tramo)
+        if len(tramo) < paso:
+            return filas
+
 def cargar_catalogos():
     asignaturas = (
         supabase.table("dim_asignatura")
@@ -1368,7 +1382,7 @@ def cargar_catalogos():
         .execute()
         .data
     )
-    estudiantes = supabase.table("dim_estudiante").select("*").execute().data
+    estudiantes = _todas(lambda: supabase.table("dim_estudiante").select("*").order("rut"))
     docentes = supabase.table("dim_docente").select("*").order("nombre_docente").execute().data
     ofertas = (
         supabase.table("oferta_docente")
@@ -1430,7 +1444,7 @@ def asegurar_docente_y_oferta(
 
 def cargar_hechos_detallados() -> pd.DataFrame:
     def _leer(con_ruta: bool):
-        return (
+        return SimpleNamespace(data=_todas(lambda: (
             supabase.table("hechos_justificacion")
             .select(
                 "id_hecho, numero_solicitud, id_fecha_ingreso, id_fecha_resolucion, "
@@ -1443,8 +1457,8 @@ def cargar_hechos_detallados() -> pd.DataFrame:
                 "dim_funcionario(id_funcionario, nombre_funcionario, rol)"
             )
             .order("numero_solicitud", desc=True)
-            .execute()
-        )
+            .order("id_hecho")
+        )))
 
     try:
         res = _leer(True)
@@ -1527,7 +1541,6 @@ def verificar_duplicado_o_cruce(
     activos = df_existente[
         (df_existente["rut_bd"] == rut_bd)
         & (df_existente["id_asignatura"] == int(id_asignatura))
-        & (df_existente["paralelo"].str.upper() == par_norm)
         & (df_existente["estado"].isin(["En proceso", "Aceptado"]))
     ]
     for _, ex in activos.iterrows():
@@ -1537,7 +1550,7 @@ def verificar_duplicado_o_cruce(
             tipo = "duplicado exacto" if (f_ini == ex_ini and f_ter == ex_ter) else "cruce de fechas"
             return (
                 f"Se detectó un {tipo} con la Solicitud #{ex['numero_solicitud']} "
-                f"({ex['estado']}) en {ex['nombre_asignatura']} (Par. {par_norm}, "
+                f"({ex['estado']}) en {ex['nombre_asignatura']} (Par. {str(ex['paralelo']).upper()}, "
                 f"{formatear_rango_inasistencia(ex_ini, ex_ter)})."
             )
     return None
@@ -1986,7 +1999,7 @@ def cargar_respaldos_por_solicitud(df: pd.DataFrame = None) -> dict:
     """{numero_solicitud: [respaldo, ...]} con los archivos de la tabla nueva + los antiguos."""
     mapa = {}
     try:
-        res = supabase.table("respaldo_solicitud").select("*").order("id_respaldo").execute()
+        res = SimpleNamespace(data=_todas(lambda: supabase.table("respaldo_solicitud").select("*").order("id_respaldo")))
         st.session_state["tabla_respaldos_ok"] = True
         for r in res.data or []:
             if r.get("ruta_archivo"):
@@ -2011,8 +2024,13 @@ def cargar_respaldos_por_solicitud(df: pd.DataFrame = None) -> dict:
 
 def validar_archivos_respaldo(archivos) -> list:
     errores = []
+    vistos = set()
     for a in archivos or []:
         nombre = str(a.name)
+        contenido = a.getvalue()
+        if contenido in vistos:
+            errores.append(f"«{nombre}» está repetido: es el mismo archivo que otro seleccionado.")
+        vistos.add(contenido)
         ext = nombre.rsplit(".", 1)[-1].lower() if "." in nombre else ""
         if ext not in TIPOS_RESPALDO:
             errores.append(f"«{nombre}» no es PDF, PNG o JPG.")
@@ -2032,7 +2050,19 @@ def _borrar_de_storage(rutas) -> None:
 def guardar_respaldos(numero_solicitud, archivos, tipo_documento: str, id_funcionario) -> tuple:
     """Sube cada archivo y lo registra en respaldo_solicitud. Devuelve (guardados, errores)."""
     guardados, errores = [], []
+    previos = set()
+    try:
+        filas = (supabase.table("respaldo_solicitud").select("ruta_archivo")
+                 .eq("numero_solicitud", int(numero_solicitud)).execute().data or [])
+        for f in filas:
+            previos.add(supabase.storage.from_(_bucket_respaldos()).download(f["ruta_archivo"]))
+    except Exception:
+        pass  # si no se puede comparar, no se bloquea la subida
     for a in archivos or []:
+        if a.getvalue() in previos:
+            errores.append(f"{a.name}: ese archivo ya está adjunto en la solicitud.")
+            continue
+        previos.add(a.getvalue())
         ruta, err = subir_respaldo(a, numero_solicitud)
         if err:
             errores.append(f"{a.name}: {err}")
@@ -3242,7 +3272,7 @@ def render_registrar_solicitud():
 
         with c_rut:
             rut_raw_val = st.text_input(
-                "RUT del estudiante",
+                "RUT del estudiante *",
                 key="reg_rut_input",
                 placeholder="Ej.: 12.345.678-5",
                 on_change=on_rut_change_callback,
@@ -3255,13 +3285,13 @@ def render_registrar_solicitud():
 
         with c_nom:
             nombre_est_input = st.text_input(
-                "Nombre completo del estudiante",
+                "Nombre completo del estudiante *",
                 key="reg_nombre_est",
                 placeholder="Ej.: Camila Rojas Pérez",
             )
 
         with c_car:
-            carrera_sel = st.selectbox("Carrera", CARRERAS_OFICIALES, key="reg_carrera_sel")
+            carrera_sel = st.selectbox("Carrera *", CARRERAS_OFICIALES, key="reg_carrera_sel")
 
         email_est_input = st.text_input(
             "Correo del estudiante *",
@@ -3486,6 +3516,8 @@ def render_registrar_solicitud():
             errores.append("Ingresa un RUT válido (revisa el número y el dígito verificador).")
         if fecha_entrega > date.today():
             errores.append("La fecha de entrega no puede ser futura.")
+        if any(fecha_entrega < d["fecha_inicio"] for d in detalles_a_guardar):
+            errores.append("La fecha de entrega no puede ser anterior al inicio de la inasistencia.")
         if fecha_recepcion > date.today():
             errores.append("La fecha de recepción no puede ser futura.")
         if fecha_recepcion < fecha_entrega:
@@ -3723,6 +3755,10 @@ def render_editor_solicitud(numero: int, df: pd.DataFrame, respaldos_map: dict, 
                 errores.append("Ingresa el correo del estudiante (es obligatorio).")
             elif not validar_email(correo_l):
                 errores.append("El correo del estudiante no es válido.")
+            if f_ent > date.today():
+                errores.append("La fecha de entrega no puede ser futura.")
+            if any(f_ent < fi for _, _, fi, _ in cambios):
+                errores.append("La fecha de entrega no puede ser anterior al inicio de la inasistencia.")
             df_otros = df[df["numero_solicitud"] != numero]
             vistos = {}
             for r, par, fi, ft in cambios:
@@ -4164,6 +4200,16 @@ def render_consultar_revisar():
             if accion:
                 if accion in ("Rechazado", "En proceso") and not observacion.strip():
                     st.markdown('<div class="ucn-strip-err">Describe el motivo de la decisión.</div>', unsafe_allow_html=True)
+                elif accion == "Aceptado" and (choques := [
+                    int(o["numero_solicitud"])
+                    for _, m in df[df["numero_solicitud"] == sol_sel].iterrows()
+                    for _, o in df[(df["numero_solicitud"] != sol_sel) & (df["estado"] == "Aceptado")
+                                   & (df["rut_bd"] == m["rut_bd"]) & (df["id_asignatura"] == m["id_asignatura"])].iterrows()
+                    if m["fecha_inicio_ausencia"] <= o["fecha_termino_ausencia"]
+                    and m["fecha_termino_ausencia"] >= o["fecha_inicio_ausencia"]
+                ]):
+                    st.markdown(f'<div class="ucn-strip-err">No se puede aceptar: esta inasistencia ya está aceptada '
+                                f'en la Solicitud #{choques[0]}.</div>', unsafe_allow_html=True)
                 else:
                     hoy = date.today()
                     id_fecha_res = None
@@ -4641,7 +4687,7 @@ def generar_plantilla_carga() -> bytes:
         "Diagnostico no se carga al sistema (resguardo de datos sensibles); puede quedar vacía.",
         "Docente: si no existe en el sistema, se crea su cuenta automáticamente; luego Secretaría completa sus datos.",
         "Fechas: formato fecha de Excel o texto dd/mm/aaaa.",
-        "Validación JC acepta: En proceso / Pendiente, Aceptado / Aprobado / Sí, Rechazado / No.",
+        "Validación JC es solo referencial: toda solicitud importada queda En proceso hasta que la Jefatura resuelva.",
         "El encabezado puede estar más abajo y el libro puede tener varias hojas con este formato.",
         "Borra la fila de ejemplo antes de cargar.",
     ]
@@ -5095,12 +5141,14 @@ def render_cargar_planilla():
             errores_fila.append("Fecha Entrega inválida")
         elif f_entrega > date.today():
             errores_fila.append("Fecha Entrega futura")
+        if f_entrega is not None and f_ini is not None and f_entrega < f_ini:
+            errores_fila.append("Fecha Entrega anterior a la inasistencia")
         if f_ini is None or f_ter is None:
             errores_fila.append("Fechas de inasistencia inválidas")
         elif f_ter < f_ini:
             errores_fila.append("Término anterior a inicio")
         elif error_periodo(periodo_sel, f_ini, f_ter):
-            errores_fila.append(f"Fechas fuera del período {periodo_sel}")
+            errores_fila.append(error_periodo(periodo_sel, f_ini, f_ter))
 
         estado_txt = mapear_estado(row["Validación JC"])
         if estado_txt is None:
@@ -5121,6 +5169,12 @@ def render_cargar_planilla():
                 )
                 if msg_bd:
                     errores_fila.append(msg_bd)
+                elif any(
+                    v["rut_estudiante"] == rut_norm and v["id_asignatura"] == asig_obj["id_asignatura"]
+                    and f_ini <= v["fecha_termino"] and f_ter >= v["fecha_inicio"]
+                    for v in filas_validas
+                ):
+                    errores_fila.append("Inasistencia duplicada o con fechas cruzadas dentro de la planilla")
                 else:
                     claves_vistas.add(clave_u)
 
@@ -5224,27 +5278,28 @@ def render_cargar_planilla():
             num_sol = mapa_sol[clave_g]
 
             id_f_ing = asegurar_fecha_en_dim_tiempo(item["fecha_entrega"])
-            id_f_res = asegurar_fecha_en_dim_tiempo(item["fecha_validacion"]) if item["fecha_validacion"] else None
-            dias_tram = max(0, (item["fecha_validacion"] - item["fecha_entrega"]).days) if item["fecha_validacion"] else None
 
             registros_insert.append(
                 {
                     "numero_solicitud": num_sol,
                     "id_fecha_ingreso": id_f_ing,
-                    "id_fecha_resolucion": id_f_res,
+                    "id_fecha_resolucion": None,
                     "fecha_inicio_ausencia": item["fecha_inicio"].isoformat(),
                     "fecha_termino_ausencia": item["fecha_termino"].isoformat(),
                     "rut_estudiante": item["rut_estudiante"],
                     "id_asignatura": item["id_asignatura"],
                     "paralelo": item["paralelo"],
-                    "estado": item["estado"],
+                    "estado": "En proceso",  # solo la Jefatura resuelve
                     "periodo": periodo_sel,
                     "id_funcionario": id_func,
-                    "dias_tramitacion": dias_tram,
+                    "dias_tramitacion": None,
                     "cantidad_documentos_adjuntos": 0,  # los antecedentes se añaden después
                     "tipo_documento": "Carga masiva",
                     "nombre_archivo": archivo.name,
-                    "observacion_revision": "Importado desde planilla.",
+                    "observacion_revision": (
+                        "Importado desde planilla. Pendiente de resolución de la Jefatura."
+                        + (f" La planilla indicaba: {item['estado']}." if item["estado"] != "En proceso" else "")
+                    ),
                 }
             )
 
