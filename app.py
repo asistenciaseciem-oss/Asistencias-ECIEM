@@ -75,9 +75,9 @@ CARRERAS_OFICIALES = [
 
 # Cada Jefatura de Carrera ve únicamente a los estudiantes de su carrera.
 # Para agregar otro usuario, basta con sumar su correo a este diccionario.
-CARRERA_POR_CORREO = {
-    "jc.iicg.cqbo@ucn.cl": "Ingeniería en Información y Control de Gestión",
-    "jc.ico.cqbo@ucn.cl": "Ingeniería Comercial",
+CARRERA_POR_CORREO = {  # respaldo; manda la carrera guardada en dim_funcionario
+    "natalia.araya@ucn.cl": "Ingeniería en Información y Control de Gestión",
+    "aarojas@ucn.cl": "Ingeniería Comercial",
 }
 
 def fila_funcionario(id_funcionario) -> dict:
@@ -101,15 +101,14 @@ def carrera_del_usuario(user: dict):
 # ==============================================================================
 # ACCESO CON GOOGLE (OIDC) · MODO PRUEBA: LISTA CERRADA DE CORREOS
 # ==============================================================================
-# Solo estos correos pueden entrar. Cualquier otra cuenta Google es rechazada.
-# Cada correo se asigna a UN perfil. Un mismo correo no debería repetirse en dos perfiles:
-# al entrar con Google, la app lo envía directo a la pantalla de su perfil.
-CORREOS_POR_PERFIL = {
-    "Secretaría": {"jonathan.gonzalez@alumnos.ucn.cl"},
-    "Jefatura de Carrera": set(),   # ej.: {"jc.iicg.cqbo@ucn.cl"}
-    "Docente": set(),               # ej.: {"carlos.silva@ucn.cl"}
-}
-CORREOS_AUTORIZADOS_GOOGLE = set().union(*CORREOS_POR_PERFIL.values())
+# Secretaría y Jefatura entran si su correo está activo en dim_funcionario (ya no hay lista fija).
+@st.cache_data(ttl=20, show_spinner=False)
+def _perfiles_funcionario(correo: str) -> list:
+    try:
+        filas = supabase.table("dim_funcionario").select("*").eq("email", correo).execute().data or []
+    except Exception:
+        return []
+    return [f["rol"] for f in filas if f.get("activo") is not False and f.get("rol") in ("Secretaría", "Jefatura de Carrera")]
 
 # Docentes: no van en la lista fija. Entran solo si Secretaría registró y confirmó su correo
 # en "Gestionar docentes" (dim_docente): correo real (no «pendiente»), cuenta activa.
@@ -138,15 +137,10 @@ def docente_confirmado(correo: str):
 
 def perfiles_permitidos(correo: str) -> list:
     correo = (correo or "").strip().lower()
-    perfiles = [p for p, mails in CORREOS_POR_PERFIL.items()
-                if correo in {m.strip().lower() for m in mails}]
+    perfiles = _perfiles_funcionario(correo) if correo else []
     if "Docente" not in perfiles and docente_confirmado(correo):
         perfiles.append("Docente")
     return perfiles
-# Carrera con la que actúa cada correo autorizado cuando entra como Jefatura de Carrera.
-CARRERA_GOOGLE_PRUEBA = {
-    "jonathan.gonzalez@alumnos.ucn.cl": "Ingeniería en Información y Control de Gestión",
-}
 # Tabla de funcionarios (Secretaría / Jefatura) en Supabase. Ajusta si se llama distinto.
 TABLA_FUNCIONARIOS = "dim_funcionario"
 PERFILES_LOGIN = ["Secretaría", "Jefatura de Carrera", "Docente"]
@@ -251,7 +245,7 @@ def usuario_google_actual():
         return "", "sin_sesion"
     if verificado is False:
         return correo, "no_verificado"
-    if correo not in {c.strip().lower() for c in CORREOS_AUTORIZADOS_GOOGLE} and not docente_confirmado(correo):
+    if not perfiles_permitidos(correo):
         return correo, "no_autorizado"
     guardar_foto_google(correo)
     return correo, "ok"
@@ -1799,6 +1793,8 @@ def generar_excel_institucional(df_datos: pd.DataFrame, titulo_hoja: str, subtit
             valor = _texto_excel(row[col_name])
             cell = ws.cell(row=r_idx, column=col_idx, value=valor)
             if isinstance(valor, str):
+                cell.data_type = "s"  # texto, nunca fórmula (p. ej. un nombre que empiece con «=»)
+            if isinstance(valor, str):
                 cell.data_type = "s"  # texto, aunque empiece con «=»
             cell.fill = row_fill
             cell.border = border_cell
@@ -1999,7 +1995,7 @@ def correos_jefatura_por_carrera(carreras) -> list:
     inverso = {normalizar_texto_clave(v): k for k, v in CARRERA_POR_CORREO.items()}
     try:  # el correo actualizado desde «Mi cuenta» reemplaza al de la lista fija
         for f in supabase.table("dim_funcionario").select("*").eq("rol", "Jefatura de Carrera").execute().data or []:
-            if f.get("carrera") and f.get("email"):
+            if f.get("carrera") and f.get("email") and f.get("activo") is not False:
                 inverso[normalizar_texto_clave(f["carrera"])] = f["email"]
     except Exception:
         pass
@@ -2495,6 +2491,33 @@ def actualizar_cuenta(usuario: dict, correo_nuevo: str, clave_actual: str, clave
         return False, f"{error} Tampoco se pudieron restaurar los datos anteriores: avisa al administrador."
     return False, f"{error} Se mantuvieron tus datos anteriores."
 
+def render_traspaso_jefatura(usuario: dict):
+    """La Jefatura saliente entrega el cargo; pierde su acceso al confirmar."""
+    with st.expander("Entregar la jefatura a otra persona"):
+        st.caption("Úsalo cuando cambie la Jefatura de Carrera. Perderás el acceso de inmediato.")
+        nombre = st.text_input("Nombre de la nueva jefatura", key="tr_nombre").strip()
+        correo = st.text_input("Correo institucional nuevo (@ucn.cl)", key="tr_correo").strip().lower()
+        seguro = st.checkbox("Confirmo que el correo es correcto y quiero entregar el cargo", key="tr_ok")
+        if not st.button("Entregar jefatura", key="tr_boton"):
+            return
+        if not (nombre and validar_email(correo) and correo.endswith("@ucn.cl") and seguro):
+            st.error("Completa el nombre, un correo @ucn.cl válido y marca la confirmación.")
+            return
+        try:
+            res = supabase.table("dim_funcionario").update(
+                {"nombre_funcionario": nombre, "email": correo, "contrasena": None}
+            ).eq("id_funcionario", usuario["id_funcionario"]).execute()
+            assert res.data
+        except Exception:
+            st.error("No se pudo entregar el cargo. Revisa que ese correo no esté ya registrado.")
+            return
+        st.cache_data.clear()
+        via_google = usuario.get("via_google")
+        st.session_state.usuario = None
+        if via_google:
+            st.logout()
+        st.rerun()
+
 def _contenido_mi_cuenta():
     usuario = st.session_state.usuario
     fila = fila_cuenta(usuario)
@@ -2515,6 +2538,9 @@ def _contenido_mi_cuenta():
 
     if not st.toggle("Cambiar contraseña", key="cta_cambiar"):
         return
+
+    if usuario["rol"] == "Jefatura de Carrera":
+        render_traspaso_jefatura(usuario)
 
     with st.form("form_mi_cuenta", border=False):
         actual = st.text_input("Contraseña actual", type="password",
@@ -2963,7 +2989,7 @@ def _login_google_autorizado(correo_g: str):
             "email": correo_g,
         }
         if perfil == "Jefatura de Carrera":
-            carrera = user.get("carrera") or CARRERA_GOOGLE_PRUEBA.get(correo_g)
+            carrera = user.get("carrera") or CARRERA_POR_CORREO.get(correo_g)
             if not carrera:
                 st.markdown('<div class="ucn-strip-err">Tu cuenta de Jefatura no tiene una carrera asignada.</div>', unsafe_allow_html=True)
                 return
@@ -3137,9 +3163,9 @@ def render_login():
             st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
 
             if perfil == "Secretaría":
-                placeholder_correo = "secretaria.iicg@ucn.cl"
+                placeholder_correo = "secre.iicg.eciem@ucn.cl"
             elif perfil == "Jefatura de Carrera":
-                placeholder_correo = "jc.iicg.cqbo@ucn.cl"
+                placeholder_correo = "natalia.araya@ucn.cl"
             else:
                 placeholder_correo = "carlos.silva@ucn.cl"
 
@@ -4205,7 +4231,7 @@ def render_editor_solicitud(numero: int, df: pd.DataFrame, respaldos_map: dict, 
                     errores.append(f"Falta el paralelo en {r['nombre_asignatura']}.")
                 elif ft < fi:
                     errores.append(f"{r['nombre_asignatura']}: la fecha de término es anterior al inicio.")
-                elif error_periodo(primera["periodo"], fi, ft):
+                elif (fi, ft) != (r["fecha_inicio_ausencia"], r["fecha_termino_ausencia"]) and error_periodo(primera["periodo"], fi, ft):
                     errores.append(f"{r['nombre_asignatura']}: {error_periodo(primera['periodo'], fi, ft)}")
                 else:
                     m = verificar_duplicado_o_cruce(df_otros, primera["rut_bd"], r["id_asignatura"], p, fi, ft)
@@ -4736,6 +4762,13 @@ setInterval(() => {
                 key=f"obs_rev_{sol_sel}_{st.session_state.get(f'obs_n_{sol_sel}', 0)}",
             )
 
+            # Lo que esta persona tenía en pantalla frente a lo que hay ahora en la base
+            actual = (str(df[df["numero_solicitud"] == sol_sel][
+                ["estado", "observacion_revision", "fecha_inicio_ausencia", "fecha_termino_ausencia",
+                 "id_asignatura", "paralelo"]].values.tolist()), len(lista_resp))
+            visto = st.session_state.get(f"visto_{sol_sel}", actual)
+            st.session_state[f"visto_{sol_sel}"] = actual
+
             b1, b2, b3 = st.columns([1.0, 1.0, 1.55], gap="small")
             accion = None
             if b1.button("Aceptar", type="primary", use_container_width=True, key=f"ac_{sol_sel}"):
@@ -4745,7 +4778,10 @@ setInterval(() => {
             if b3.button("Solicitar antecedentes", type="secondary", use_container_width=True, key=f"an_{sol_sel}"):
                 accion = "En proceso"
 
-            if accion:
+            if accion and visto != actual:
+                st.markdown('<div class="ucn-strip-err">La solicitud cambió mientras la revisabas. No se guardó tu decisión: '
+                            'revisa los datos actualizados y vuelve a elegir.</div>', unsafe_allow_html=True)
+            elif accion:
                 motivo = observacion.strip()
                 if resuelta and accion != primera["estado"] and motivo == nota_previa:
                     motivo = ""  # el motivo de la decisión anterior no justifica la nueva
@@ -4776,7 +4812,7 @@ setInterval(() => {
 
                     obs_final = motivo or "Antecedentes revisados: justifican el período solicitado."
 
-                    supabase.table("hechos_justificacion").update(
+                    guardado = supabase.table("hechos_justificacion").update(
                         {
                             "estado": accion,
                             "id_funcionario": st.session_state.usuario["id_funcionario"],
@@ -4784,7 +4820,11 @@ setInterval(() => {
                             "dias_tramitacion": dias_tram,
                             "observacion_revision": obs_final,
                         }
-                    ).eq("numero_solicitud", int(sol_sel)).execute()
+                    ).eq("numero_solicitud", int(sol_sel)).eq("estado", primera["estado"]).execute()
+                    if not guardado.data:  # otra persona la resolvió en este mismo instante
+                        st.markdown('<div class="ucn-strip-err">Otra persona acaba de cambiar esta solicitud. '
+                                    'No se guardó tu decisión; recarga la página.</div>', unsafe_allow_html=True)
+                        st.stop()
 
                     # Notificación al estudiante: al aceptar, rechazar o pedir antecedentes
                     email_est = primera.get("email_estudiante", "") or ""
@@ -6768,6 +6808,22 @@ UCNIN_PNG = "iVBORw0KGgoAAAANSUhEUgAAAL4AAAC9CAYAAAAN4MczAADDdklEQVR42uyddZxd1bn
 
 # Cada paso: (texto visible del elemento a destacar, título, explicación)
 GUIA_PAGINAS = {
+    "Ingreso": [
+        ("Secretaría", "Paso 1: tu perfil", "Elige Secretaría, Jefatura o Docente según tu cargo."),
+        ("Sign in with Google", "Paso 2: entrar", "Usa tu correo institucional autorizado. Si tienes contraseña, también puedes escribir tu correo y clave."),
+        ("Ingresar", "Con contraseña", "Tras 5 intentos fallidos, ese correo se bloquea unos minutos."),
+    ],
+    "Solicitud de acceso": [
+        ("Nombre y apellido", "Paso 1: tus datos", "Escribe tu nombre completo."),
+        ("Correo", "Paso 2: correo", "Usa el mismo correo de Google con el que vas a ingresar."),
+        ("Enviar solicitud", "Paso 3: enviar", "Elige tus asignaturas y envía. Secretaría debe autorizarte antes de que puedas entrar."),
+    ],
+    "Editar docente": [
+        ("Nombre completo", "Datos", "Corrige el nombre o el correo del docente."),
+        ("Cuenta activa", "Acceso", "Si la desactivas, el docente no podrá ingresar."),
+        ("Guardar cambios", "Guardar", "Revisa las asignaturas y paralelos antes de guardar."),
+        ("Eliminar profesor", "Eliminar", "Es definitivo. Si solo quieres quitar el acceso, desactiva la cuenta."),
+    ],
     "Inicio": [
         ("Registrar solicitud", "1. Registrar", "Úsalo cuando un estudiante entrega un justificante. Ingresas sus datos, las fechas y sus asignaturas."),
         ("Consultar", "2. Consultar", "Sirve para saber en qué quedó una solicitud: En proceso, Aceptado o Rechazado. También puedes editarla."),
@@ -6778,6 +6834,7 @@ GUIA_PAGINAS = {
     "Inicio Jefatura": [
         ("Consultar y revisar", "Tu tarea principal", "El número entre paréntesis son las solicitudes que esperan tu decisión."),
         ("Mi cuenta", "Tu cuenta", "Aquí cambias tu contraseña. Cuando termines de trabajar, usa «Cerrar sesión»."),
+        ("Mi cuenta", "¿Dejas el cargo?", "Dentro de «Mi cuenta», «Entregar la jefatura» traspasa tu acceso a quien te reemplaza. Lo pierdes de inmediato."),
     ],
     "Registrar solicitud": [
         ("Carrera", "Paso 1: carrera", "Elígela primero: define qué asignaturas podrás seleccionar."),
@@ -6837,6 +6894,9 @@ GUIA_PAGINAS = {
 }
 
 GUIA_INTRO = {
+    "Ingreso": "¡Hola! Soy Ucnin. Te ayudo a entrar a Gestión de Inasistencias. Encontrarás el botón «Guía» en cada pantalla.",
+    "Solicitud de acceso": "¿Eres docente y aún no tienes cuenta? Pídela en tres pasos.",
+    "Editar docente": "Aquí cambias los datos, el acceso y las asignaturas de un docente.",
     "Inicio": "Este es tu punto de partida. Te explico para qué sirve cada botón. En cada apartado, presiona «Guía» y te acompaño.",
     "Inicio Jefatura": "Aquí resuelves las justificaciones de tu carrera. Te muestro por dónde empezar.",
     "Registrar solicitud": "Vamos a ingresar una justificación en 7 pasos: carrera, estudiante, fechas, asignaturas, entrega, respaldo y guardar.",
@@ -6994,13 +7054,16 @@ setTimeout(() => {
 def render_guia():
     """Botón «Guía» en la esquina; la primera vez en cada navegador se abre sola."""
     u = st.session_state.usuario
-    pagina = "Docente" if u["rol"] == "Docente" else st.session_state.pagina
+    if u is None:
+        pagina = "Solicitud de acceso" if st.session_state.get("modo_registro_docente") else "Ingreso"
+    else:
+        pagina = "Docente" if u["rol"] == "Docente" else st.session_state.pagina
     bienvenida = ("", "¡Hola! Soy Ucnin", "Te doy la bienvenida a Gestión de Inasistencias. "
                   "Te mostraré qué hacer. Puedes volver a verme con el botón «Guía».")
     if pagina == "Gestionar docentes" and st.session_state.get("doc_ver"):
-        pagina = "Ficha docente"
+        pagina = "Editar docente" if st.session_state.get("edit_doc_id") else "Ficha docente"
     titulo = f"Soy Ucnin: {pagina}"
-    if pagina == "Inicio" and u["rol"] == "Jefatura de Carrera":
+    if pagina == "Inicio" and u and u["rol"] == "Jefatura de Carrera":
         pagina = "Inicio Jefatura"
     bienvenida = ("", titulo, GUIA_INTRO.get(pagina, bienvenida[2]))
     pasos = [{"q": q, "t": t, "d": d} for q, t, d in [bienvenida] + GUIA_PAGINAS.get(pagina, [])]
@@ -7031,5 +7094,4 @@ else:
     elif pagina == "Solicitudes de acceso":
         render_solicitudes_acceso()
 
-if st.session_state.usuario is not None:
-    render_guia()
+render_guia()
