@@ -6375,6 +6375,23 @@ luna.onclick = () => {
 luna.onmouseenter = () => { luna.style.transform = 'translateY(-3px)'; };
 luna.onmouseleave = () => { luna.style.transform = 'none'; };
 
+// Flecha «atrás» del navegador: vuelve a Inicio sin salir de la app (salir borra la sesión)
+if (!W.ucnAtras) {
+  const sc = D.createElement('script');
+  sc.textContent = `
+    window.ucnAtras = true;
+    const dentro = () => !!document.querySelector('.ucnin');
+    document.addEventListener('click', () => {
+      if (dentro() && !(history.state && history.state.ucn)) history.pushState({ucn: 1}, '', location.href);
+    }, true);
+    window.addEventListener('popstate', () => {
+      if (!dentro()) return;
+      history.pushState({ucn: 1}, '', location.href);
+      [...document.querySelectorAll('button')].find(b => b.innerText.trim() === 'Inicio')?.click();
+    });`;
+  D.head.appendChild(sc);
+}
+
 let i = 0, velo, foco, caja;
 function buscar(q) {
   if (!q) return null;
