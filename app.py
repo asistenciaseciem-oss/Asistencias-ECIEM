@@ -1946,6 +1946,18 @@ def _nombre_archivo_seguro(nombre: str) -> str:
     base = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._") or "respaldo"
     return base[-80:]
 
+def _huella(datos: bytes) -> str:
+    return "sha" + hashlib.sha256(datos).hexdigest()[:24]
+
+def solicitud_con_archivo(datos: bytes):
+    """Número de la solicitud que ya tiene este mismo contenido, o None."""
+    try:
+        filas = (supabase.table("respaldo_solicitud").select("numero_solicitud")
+                 .like("ruta_archivo", f"%/{_huella(datos)}_%").limit(1).execute().data or [])
+    except Exception:
+        return None  # si no se puede consultar, no se bloquea la subida
+    return int(filas[0]["numero_solicitud"]) if filas else None
+
 def subir_respaldo(archivo, numero_solicitud) -> tuple:
     """Sube el respaldo a Storage. Devuelve (ruta, None) o (None, motivo legible)."""
     nombre = str(archivo.name)
@@ -1955,7 +1967,7 @@ def subir_respaldo(archivo, numero_solicitud) -> tuple:
     datos = archivo.getvalue()
     if len(datos) > MAX_RESPALDO_MB * 1024 * 1024:
         return None, f"El respaldo pesa {len(datos) / 1024 / 1024:.1f} MB y el máximo es {MAX_RESPALDO_MB} MB."
-    ruta = f"solicitudes/{numero_solicitud}/{uuid.uuid4().hex[:8]}_{_nombre_archivo_seguro(nombre)}"
+    ruta = f"solicitudes/{numero_solicitud}/{_huella(datos)}_{_nombre_archivo_seguro(nombre)}"
     try:
         supabase.storage.from_(_bucket_respaldos()).upload(
             path=ruta, file=datos, file_options={"content-type": TIPOS_RESPALDO[ext]}
@@ -2076,6 +2088,9 @@ def validar_archivos_respaldo(archivos) -> list:
         if contenido in vistos:
             errores.append(f"«{nombre}» está repetido: es el mismo archivo que otro seleccionado.")
         vistos.add(contenido)
+        previa = solicitud_con_archivo(contenido)
+        if previa is not None:
+            errores.append(f"«{nombre}» ya está adjunto en la Solicitud #{previa}.")
         ext = nombre.rsplit(".", 1)[-1].lower() if "." in nombre else ""
         if ext not in TIPOS_RESPALDO:
             errores.append(f"«{nombre}» no es PDF, PNG o JPG.")
@@ -2095,19 +2110,11 @@ def _borrar_de_storage(rutas) -> None:
 def guardar_respaldos(numero_solicitud, archivos, tipo_documento: str, id_funcionario) -> tuple:
     """Sube cada archivo y lo registra en respaldo_solicitud. Devuelve (guardados, errores)."""
     guardados, errores = [], []
-    previos = set()
-    try:
-        filas = (supabase.table("respaldo_solicitud").select("ruta_archivo")
-                 .eq("numero_solicitud", int(numero_solicitud)).execute().data or [])
-        for f in filas:
-            previos.add(supabase.storage.from_(_bucket_respaldos()).download(f["ruta_archivo"]))
-    except Exception:
-        pass  # si no se puede comparar, no se bloquea la subida
     for a in archivos or []:
-        if a.getvalue() in previos:
-            errores.append(f"{a.name}: ese archivo ya está adjunto en la solicitud.")
+        previa = solicitud_con_archivo(a.getvalue())
+        if previa is not None:
+            errores.append(f"{a.name}: ese archivo ya está adjunto en la Solicitud #{previa}.")
             continue
-        previos.add(a.getvalue())
         ruta, err = subir_respaldo(a, numero_solicitud)
         if err:
             errores.append(f"{a.name}: {err}")
@@ -3567,6 +3574,9 @@ def render_registrar_solicitud():
             )
         else:
             st.caption("Puedes guardar la solicitud sin antecedentes y añadirlos luego desde «Consultar solicitudes».")
+        if st.checkbox("Justificante físico (recibido en papel en Secretaría)",
+                       key=f"reg_fisico_{st.session_state.reg_uploader_n}") and not archivos_respaldo:
+            tipo_doc = TIPO_FISICO
 
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
     bt1, bt2, _ = st.columns([2.2, 1.6, 6.2], gap="small")
@@ -4180,6 +4190,15 @@ def render_consultar_revisar():
                     '<div style="font-size:13px;color:#475569;margin:4px 0 10px 0;">No se encontraron coincidencias.</div>',
                     unsafe_allow_html=True,
                 )
+                otras = filtrar_por_texto(df, rut_q) if rut_q.strip() and not df.empty else df
+                if est_q != "Todos" and not otras.empty:
+                    conteo = otras.drop_duplicates("numero_solicitud")["estado"].value_counts()
+                    detalle = ", ".join(f"{n} en «{e}»" for e, n in conteo.items())
+                    st.markdown(f"No hay solicitudes «{est_q}», pero hay {int(conteo.sum())} en otros estados: {detalle}.")
+                    if st.button("Ver todas", type="primary"):
+                        st.session_state.filtro_consulta_rut = rut_q
+                        st.session_state.filtro_revision_estado = "Todos"
+                        st.rerun()
                 if st.button("Limpiar filtros", type="secondary"):
                     st.session_state.filtro_consulta_rut = ""
                     st.session_state.filtro_revision_estado = "Todos"
@@ -4332,6 +4351,9 @@ setInterval(() => {
             if accion:
                 if accion in ("Rechazado", "En proceso") and not observacion.strip():
                     st.markdown('<div class="ucn-strip-err">Describe el motivo de la decisión.</div>', unsafe_allow_html=True)
+                elif accion == "Aceptado" and not lista_resp and int(sol_sel) not in solicitudes_fisicas(df):
+                    st.markdown('<div class="ucn-strip-err">No se puede aceptar: la solicitud no tiene archivos adjuntos '
+                                'ni justificante físico declarado.</div>', unsafe_allow_html=True)
                 elif accion == "Aceptado" and (choques := [
                     int(o["numero_solicitud"])
                     for _, m in df[df["numero_solicitud"] == sol_sel].iterrows()
