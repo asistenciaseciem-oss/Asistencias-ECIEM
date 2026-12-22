@@ -192,6 +192,19 @@ def perfil_desde_cookie():
         p = unquote(p)
     return p if p in PERFILES_LOGIN else None
 
+def guardar_foto_google(correo: str):
+    """Guarda en dim_docente la foto de Google del docente que inicia sesión (columna foto_url)."""
+    try:
+        foto = str(st.user.get("picture") or "")
+        if not foto.startswith("https://") or st.session_state.get("foto_guardada") == correo:
+            return
+        d = docente_confirmado(correo)
+        if d:
+            supabase.table("dim_docente").update({"foto_url": foto}).eq("id_docente", d["id_docente"]).execute()
+            st.session_state["foto_guardada"] = correo
+    except Exception:
+        pass  # La foto es opcional: nunca debe impedir el inicio de sesión
+
 def usuario_google_actual():
     """Devuelve (correo, estado) del usuario Google en st.user.
     estado: 'sin_sesion' | 'no_verificado' | 'no_autorizado' | 'ok'"""
@@ -206,6 +219,7 @@ def usuario_google_actual():
         return correo, "no_verificado"
     if correo not in {c.strip().lower() for c in CORREOS_AUTORIZADOS_GOOGLE} and not docente_confirmado(correo):
         return correo, "no_autorizado"
+    guardar_foto_google(correo)
     return correo, "ok"
 
 ESTADOS_OFICIALES = ["En proceso", "Aceptado", "Rechazado"]
@@ -5511,6 +5525,46 @@ def render_generar_reporte():
 # ==============================================================================
 # PANTALLA 07: GESTIÓN DE DOCENTES (SECRETARÍA)
 # ==============================================================================
+CSS_DOCENTES = """<style>
+[class*="st-key-doccard_"] { position:relative; }
+.doc-card { background:#fff; border:1px solid #DCE3EE; border-bottom:4px solid #003A70; border-radius:14px;
+  padding:18px 12px 14px; text-align:center; height:218px; overflow:hidden; }
+.doc-card.off { background:#F1F3F6; border-bottom-color:#A8B0BC; }
+.doc-card.pend { border-bottom-color:#E6B800; }
+[class*="st-key-doccard_"]:hover .doc-card, [class*="st-key-doccard_"]:has(button:focus-visible) .doc-card {
+  border-color:#003A70; background:#EEF4FC; }
+[class*="st-key-doccard_"] [data-testid="stElementContainer"]:has(button) {
+  position:absolute; inset:0; width:100% !important; height:100% !important; z-index:2; }
+[class*="st-key-doccard_"] [data-testid="stButton"], [class*="st-key-doccard_"] button {
+  width:100% !important; height:100% !important; }
+[class*="st-key-doccard_"] button { opacity:0; cursor:pointer; }
+.doc-foto { position:relative; width:84px; height:84px; margin:0 auto 10px; border-radius:50%; overflow:hidden;
+  background:#003A70; color:#fff; font-size:28px; font-weight:700; line-height:84px; text-align:center; }
+.doc-foto span { position:absolute; inset:0; background-size:cover; background-position:center; }
+.doc-foto.off { filter:grayscale(1); opacity:.65; }
+.doc-nombre { font-weight:700; color:#002D72; line-height:1.25; }
+.doc-sub { font-size:12px; color:#5B6676; margin-top:4px; overflow-wrap:anywhere; }
+.doc-estado { font-size:12px; font-weight:600; margin-top:8px; color:#003A70; }
+</style>"""
+
+
+def estado_docente(d: dict) -> tuple:
+    if docente_pendiente(d):
+        return "pend", "Pendiente de datos"
+    return ("on", "Activo") if d.get("activo") else ("off", "Inactivo")
+
+
+def foto_docente_html(d: dict) -> str:
+    """Foto de Google si existe; si no, las iniciales. En gris si la cuenta está inactiva."""
+    iniciales = "".join(p[0] for p in str(d["nombre_docente"]).split()[:2]).upper()
+    foto = str(d.get("foto_url") or "")
+    capa = ""
+    if foto.startswith("https://") and not any(c in foto for c in "\'()\""):
+        capa = f"<span style=\"background-image:url('{esc(foto)}')\"></span>"
+    gris = " off" if estado_docente(d)[0] != "on" else ""
+    return f'<div class="doc-foto{gris}">{esc(iniciales)}{capa}</div>'
+
+
 def render_gestion_docentes():
     if st.session_state.usuario["rol"] != "Secretaría":
         st.session_state.pagina = "Inicio"
@@ -5535,9 +5589,14 @@ def render_gestion_docentes():
     render_banner("Docentes", "Administra las cuentas docentes y sus asignaturas. Las cuentas nuevas se crean al autorizar una solicitud.")
     render_eciem_nav_pills(total_sol, en_proc)
 
-    # ---- LISTADO DE DOCENTES (TABLA) ----
-    st.markdown('<div class="ucn-section-title">Docentes registrados</div>', unsafe_allow_html=True)
-    if docentes:
+    st.markdown(CSS_DOCENTES, unsafe_allow_html=True)
+    ver_id = st.session_state.get("doc_ver")
+    doc_sel = next((d for d in docentes if int(d["id_docente"]) == ver_id), None)
+
+    # ---- LISTADO DE DOCENTES (TARJETAS) ----
+    if doc_sel is None:
+        st.markdown('<div class="ucn-section-title">Docentes registrados</div>', unsafe_allow_html=True)
+    if docentes and doc_sel is None:
         pendientes_datos = [d for d in docentes if docente_pendiente(d)]
         completos = [d for d in docentes if not docente_pendiente(d)]
         n_act = sum(1 for d in docentes if d.get("activo"))
@@ -5547,7 +5606,7 @@ def render_gestion_docentes():
             st.markdown(
                 f'<div class="ucn-strip-warn">{len(pendientes_datos)} docente(s) se crearon automáticamente desde '
                 f'solicitudes o planillas y esperan sus datos: {esc(", ".join(d["nombre_docente"] for d in pendientes_datos))}. '
-                f'Selecciónalos abajo, pulsa «Editar cuenta» y completa su correo para activarlos (o autoriza su solicitud de acceso).</div>',
+                f'Toca su tarjeta, pulsa «Editar cuenta» y completa su correo para activarlos (o autoriza su solicitud de acceso).</div>',
                 unsafe_allow_html=True,
             )
         msg_masivo = st.session_state.pop("msg_docentes_masivo", None)
@@ -5599,71 +5658,56 @@ def render_gestion_docentes():
                 st.session_state.pop("docentes_masivo_pend", None)
                 st.rerun()
 
-        filas_doc = []
-        for d in sorted(docentes, key=lambda x: x["nombre_docente"]):
-            mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(d["id_docente"])]
-            nombres_asig = []
-            for o in mis_ofertas:
-                a = next((a for a in asignaturas if a["id_asignatura"] == o["id_asignatura"]), None)
-                if a:
-                    nombres_asig.append(a.get("nombre_asignatura", "?"))
-            asig_txt = ", ".join(nombres_asig[:3])
-            if len(nombres_asig) > 3:
-                asig_txt += f" (+{len(nombres_asig) - 3})"
-            if not asig_txt:
-                asig_txt = "—"
-            filas_doc.append(
-                f"<tr>"
-                f"<td><strong>{esc(d['nombre_docente'])}</strong></td>"
-                f"<td>{esc(d['email'])}</td>"
-                f"<td>{esc(asig_txt)}</td>"
-                f"<td>{'Pendiente de datos' if docente_pendiente(d) else ('✓ Activo' if d.get('activo') else '✗ Inactivo')}</td>"
-                f"</tr>"
-            )
-        st.markdown(
-            f"""
-            <div class="ucn-table-wrap">
-                <table class="ucn-table">
-                    <thead>
-                        <tr><th>Nombre</th><th>Correo</th><th>Asignaturas</th><th>Estado</th></tr>
-                    </thead>
-                    <tbody>{''.join(filas_doc)}</tbody>
-                </table>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+        ordenados = sorted(docentes, key=lambda x: x["nombre_docente"].lower())
+        for i in range(0, len(ordenados), 4):
+            for col, d in zip(st.columns(4, gap="small"), ordenados[i:i + 4]):
+                did = int(d["id_docente"])
+                clase, texto = estado_docente(d)
+                n = sum(1 for o in ofertas if int(o["id_docente"]) == did)
+                with col, st.container(key=f"doccard_{did}"):
+                    st.markdown(
+                        f'<div class="doc-card {clase}">{foto_docente_html(d)}'
+                        f'<div class="doc-nombre">{esc(d["nombre_docente"])}</div>'
+                        f'<div class="doc-sub">{n} asignatura{"" if n == 1 else "s"}</div>'
+                        f'<div class="doc-estado">{texto}</div></div>',
+                        unsafe_allow_html=True,
+                    )
+                    if st.button(f"Ver ficha de {d['nombre_docente']}", key=f"ver_doc_{did}"):
+                        st.session_state["doc_ver"] = did
+                        st.session_state["edit_doc_id"] = None
+                        st.rerun()
 
-        # ---- SELECTOR DE DOCENTE PARA MODIFICAR ----
-        st.markdown('<div class="ucn-section-title">Seleccionar docente para editar</div>', unsafe_allow_html=True)
-        opciones_doc = {int(d["id_docente"]): f"{d['nombre_docente']} · {d['email']}" for d in docentes}
-        doc_sel_id = st.selectbox(
-            "Seleccionar docente",
-            options=list(opciones_doc.keys()),
-            format_func=lambda x: opciones_doc[x],
-            key="gd_doc_sel",
-        )
-        doc_sel = next((d for d in docentes if int(d["id_docente"]) == int(doc_sel_id)), None)
-        mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(doc_sel_id)] if doc_sel else []
-        n_asig = len(mis_ofertas)
-        st.markdown(
-            f"**{esc(doc_sel['nombre_docente'])}** · {esc(doc_sel['email'])} · "
-            f"{n_asig} asignatura(s) · "
-            f"{'Pendiente de datos' if docente_pendiente(doc_sel) else ('✓ Activo' if doc_sel.get('activo') else '✗ Inactivo')}"
-        )
-        st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
-
-        # ---- ACCIONES SOBRE EL DOCENTE SELECCIONADO ----
-        st.markdown('<div class="ucn-section-title">Acciones sobre el docente</div>', unsafe_allow_html=True)
-        if st.button("Editar cuenta", key=f"edit_doc_{doc_sel_id}", type="secondary"):
-            st.session_state["edit_doc_id"] = int(doc_sel["id_docente"])
-            st.session_state["edit_doc_nombre"] = doc_sel["nombre_docente"]
-            st.session_state["edit_doc_email"] = "" if docente_pendiente(doc_sel) else doc_sel["email"]
-            st.session_state["edit_doc_pendiente"] = docente_pendiente(doc_sel)
-            # Al completar una cuenta pendiente, por defecto queda activa
-            st.session_state["edit_doc_activo"] = bool(doc_sel.get("activo", True)) or docente_pendiente(doc_sel)
+    elif doc_sel is not None:
+        # ---- FICHA DEL DOCENTE ----
+        if st.button("Volver a docentes", key="doc_volver"):
+            st.session_state.pop("doc_ver", None)
+            st.session_state.pop("confirmar_eliminar_docente", None)
+            st.session_state["edit_doc_id"] = None
             st.rerun()
+        mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == ver_id]
+        with st.container(border=True):
+            f1, f2 = st.columns([1, 4], vertical_alignment="center")
+            f1.markdown(foto_docente_html(doc_sel), unsafe_allow_html=True)
+            correo = "Sin correo registrado" if docente_pendiente(doc_sel) else doc_sel["email"]
+            f2.markdown(
+                f'<div class="doc-nombre" style="font-size:22px">{esc(doc_sel["nombre_docente"])}</div>'
+                f'<div class="doc-sub" style="font-size:14px">{esc(correo)}</div>'
+                f'<div class="doc-estado">{estado_docente(doc_sel)[1]}</div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown("**Asignaturas que dicta**")
+            for o in mis_ofertas:
+                a = o.get("dim_asignatura") or {}
+                st.markdown(f"- {a.get('nombre_asignatura', '?')} · Paralelo {o.get('paralelo', 'A')} · {o.get('periodo', '')}")
+            if not mis_ofertas:
+                st.caption("Sin asignaturas asociadas.")
+            if st.button("Editar cuenta", key=f"edit_doc_{ver_id}", type="primary"):
+                st.session_state["edit_doc_id"] = ver_id
+                st.session_state["edit_doc_nombre"] = doc_sel["nombre_docente"]
+                st.session_state["edit_doc_email"] = "" if docente_pendiente(doc_sel) else doc_sel["email"]
+                st.session_state["edit_doc_pendiente"] = docente_pendiente(doc_sel)
+                st.session_state["edit_doc_activo"] = bool(doc_sel.get("activo", True)) or docente_pendiente(doc_sel)
+                st.rerun()
 
     else:
         st.info("No hay docentes registrados.")
