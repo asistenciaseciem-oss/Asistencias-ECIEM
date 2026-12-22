@@ -6318,8 +6318,39 @@ function crear(tag, css, padre) {
   (padre || D.body).appendChild(e); return e;
 }
 const btnCss = 'border:1px solid #003A70;border-radius:20px;padding:6px 14px;cursor:pointer;font:600 13px Inter,sans-serif;';
-const abrir = crear('button', btnCss + 'position:fixed;right:18px;bottom:18px;z-index:999990;background:#003A70;color:#fff;');
+const abrir = crear('button', btnCss + 'position:fixed;right:18px;bottom:80px;z-index:999990;background:#003A70;color:#fff;');
 abrir.textContent = 'Guía';
+
+// Modo noche: se invierten los colores y se restauran fotos, encabezado y botones principales
+if (!D.getElementById('ucn-noche-css')) {
+  const css = D.createElement('style'); css.id = 'ucn-noche-css';
+  css.textContent = `
+    html { transition: filter .35s ease; }
+    html.ucn-noche { filter: invert(.91) hue-rotate(180deg); background: #fff; }
+    html.ucn-noche img, html.ucn-noche .doc-foto span, html.ucn-noche .ucn-banner,
+    html.ucn-noche [data-testid="stBaseButton-primary"], html.ucn-noche .ucn-luna {
+      filter: invert(1) hue-rotate(180deg); }`;
+  D.head.appendChild(css);
+}
+const luna = crear('button', btnCss + 'position:fixed;right:96px;bottom:72px;z-index:999990;width:46px;height:46px;padding:0;border-radius:50%;font-size:22px;transition:transform .2s ease, background .3s ease;box-shadow:0 4px 12px rgba(0,0,0,.25);');
+luna.className = 'ucnin ucn-luna';
+function modoNoche(activo) {
+  D.documentElement.classList.toggle('ucn-noche', activo);
+  luna.textContent = activo ? '☀️' : '🌙';
+  luna.title = activo ? 'Cambiar a modo día' : 'Cambiar a modo noche';
+  luna.setAttribute('aria-label', luna.title);
+  luna.style.background = activo ? '#87CEEB' : '#000';
+  luna.style.borderColor = activo ? '#4FB3DF' : '#000';
+}
+let noche = false;
+try { noche = W.localStorage.getItem('ucn_noche') === '1'; } catch (e) {}
+modoNoche(noche);
+luna.onclick = () => {
+  noche = !noche; modoNoche(noche);
+  try { W.localStorage.setItem('ucn_noche', noche ? '1' : '0'); } catch (e) {}
+};
+luna.onmouseenter = () => { luna.style.transform = 'translateY(-3px)'; };
+luna.onmouseleave = () => { luna.style.transform = 'none'; };
 
 let i = 0, velo, foco, caja;
 function buscar(q) {
