@@ -1033,6 +1033,18 @@ div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) {
 div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row):hover {
     background: #F8FAFC;
 }
+/* Ajustes de la tabla: alineación, separadores y borde suave */
+html body div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) {
+    border-bottom: 1px solid #DCE3EE; padding: 12px 8px; align-items: center !important;
+}
+html body div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row):hover { background: #EEF4FC; }
+html body div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) [data-testid="stMarkdownContainer"],
+html body div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) [data-testid="stMarkdownContainer"] p { margin-bottom: 0 !important; }
+html body div[data-testid="stVerticalBlock"]:has(> [data-testid="stHorizontalBlock"] .ucn-grid-head),
+html body div[data-testid="stVerticalBlock"]:has(> div > [data-testid="stHorizontalBlock"] .ucn-grid-head) {
+    background: #FFFFFF; border-color: #DCE3EE !important; border-radius: 18px !important;
+    box-shadow: 0 8px 24px rgba(0,45,114,.08); gap: 0 !important;
+}
 .ucn-grid-head-txt {
     font-size: 11.5px;
     font-weight: 700;
@@ -2296,7 +2308,7 @@ def celda_respaldos_html(lista: list, urls: dict, max_items=3, fisico: bool = Fa
     if not lista:
         if fisico:
             return "<span style='color:#003A70;font-size:12.5px;font-weight:600;'>Justificante físico</span>"
-        return "<span style='color:#94A3B8;font-size:12.5px;'>Sin antecedentes</span>"
+        return "<span style='display:inline-block;background:#F1F4F9;border:1px dashed #B8C2D1;color:#5B6676;border-radius:20px;padding:3px 10px;font-size:12px;'>Sin antecedentes</span>"
     if max_items is None:
         max_items = len(lista)
     partes = []
