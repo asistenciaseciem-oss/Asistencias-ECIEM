@@ -978,6 +978,10 @@ div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) .ucn-file-link {
 }
 /* Sin el ícono de enlace que Streamlit agrega a los títulos */
 [data-testid="stHeaderActionElements"] { display:none !important; }
+/* Logo según el modo */
+img.ucn-logo-noche { display:none !important; }
+html.ucn-noche img.ucn-logo-noche { display:inline-block !important; }
+html.ucn-noche img.ucn-logo-dia { display:none !important; }
 </style>
 """
 # ==============================================================================
@@ -2220,9 +2224,14 @@ def render_respaldo(ruta, nombre: str = ""):
 # ==============================================================================
 # COMPONENTES DE LAYOUT REUTILIZABLES
 # ==============================================================================
+LOGO_UCN_NOCHE_B64 = cargar_imagen_base64(["assets/logo_ucn_noche.png", "logo_ucn_noche.png"])
+
+
 def brand_logos_html() -> str:
     logo_img = (
-        f'<div class="ucn-logo-box"><img src="{LOGO_UCN_B64}" class="ucn-brand-logo" alt="Universidad Católica del Norte" /></div>'
+        f'<div class="ucn-logo-box"><img src="{LOGO_UCN_B64}" class="ucn-brand-logo{" ucn-logo-dia" if LOGO_UCN_NOCHE_B64 else ""}" alt="Universidad Católica del Norte" />'
+        + (f'<img src="{LOGO_UCN_NOCHE_B64}" class="ucn-brand-logo ucn-logo-noche" alt="Universidad Católica del Norte" />' if LOGO_UCN_NOCHE_B64 else "")
+        + '</div>'
         if LOGO_UCN_B64
         else '<div class="ucn-unit-title">Universidad Católica del Norte</div>'
     )
