@@ -4169,26 +4169,55 @@ def render_consultar_revisar():
         if sol_sel not in opciones_sol:  # al entrar, filtrar o cambiar de página
             sol_sel = opciones_sol[0]
 
-        st.markdown("""<style>
-[class*="st-key-rev_sol_"] button { justify-content:flex-start; text-align:left; padding:12px 16px;
-  border-radius:12px; height:auto; transition:transform .15s ease, box-shadow .15s ease; }
-[class*="st-key-rev_sol_"] button > div { justify-content:flex-start; width:100%; }
-[class*="st-key-rev_sol_"] button p { text-align:left; }
-[class*="st-key-rev_sol_"] button:hover { transform:translateX(4px); box-shadow:0 6px 14px rgba(0,45,114,.15); }
-</style>""", unsafe_allow_html=True)
-        st.caption("Toca una solicitud para revisarla.")
-        iconos = {"En proceso": "🟡", "Aceptado": "🟢", "Rechazado": "🔴"}
+        filas_html = []
         for _, r in resumen_sol.iterrows():
-            num = int(r["numero_solicitud"])
             f_ent = r["Entrega"].strftime("%d/%m/%Y") if r["Entrega"] else ""
-            n_ant = len(respaldos_map.get(num, []))
-            antec = "Justificante físico" if not n_ant and num in fisicas else f"{n_ant} antecedente(s)"
-            st.button(
-                f"**#{num} · {r['Estudiante']}**  \nEntrega {f_ent} · {antec} · {iconos.get(r['Estado'], '')} {r['Estado']}",
-                key=f"rev_sol_{num}", use_container_width=True,
-                type="primary" if num == sol_sel else "secondary",
-                on_click=st.session_state.__setitem__, args=("rev_sel", num),
+            row_cls = ' class="ucn-row-selected"' if r["numero_solicitud"] == sol_sel else ""
+            n_ant = len(respaldos_map.get(int(r["numero_solicitud"]), []))
+            filas_html.append(
+                f"<tr{row_cls}>"
+                f"<td><span class='ucn-sol-id'>#{esc(r['numero_solicitud'])}</span></td>"
+                f"<td><strong>{esc(r['Estudiante'])}</strong></td>"
+                f"<td>{esc(f_ent)}</td>"
+                f"<td>{n_ant if n_ant or int(r['numero_solicitud']) not in fisicas else 'Físico'}</td>"
+                f"<td>{badge_estado_html(r['Estado'])}</td>"
+                f"</tr>"
             )
+
+        st.markdown("""<style>
+.st-key-rev_tabla tbody tr { cursor:pointer; }
+.st-key-rev_tabla tbody tr:hover { background:#EEF4FC; }
+.st-key-rev_botones { display:none !important; }
+</style>""", unsafe_allow_html=True)
+        with st.container(key="rev_tabla"):
+            st.markdown(
+                f"""
+                <div class="ucn-table-wrap">
+                    <table class="ucn-table">
+                        <thead>
+                            <tr><th>Solicitud</th><th>Estudiante</th><th>Entrega</th><th>Antecedentes</th><th>Estado</th></tr>
+                        </thead>
+                        <tbody>{''.join(filas_html)}</tbody>
+                    </table>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        # Botones ocultos: tocar una fila de la tabla pulsa el suyo
+        with st.container(key="rev_botones"):
+            for num in opciones_sol:
+                st.button(str(num), key=f"rev_sol_{num}", on_click=st.session_state.__setitem__, args=("rev_sel", num))
+        components.html("""<script>
+setInterval(() => {
+  const doc = window.parent.document;
+  doc.querySelectorAll('.st-key-rev_tabla tbody tr').forEach(fila => {
+    fila.onclick = () => {
+      const num = fila.querySelector('.ucn-sol-id')?.textContent.replace('#', '').trim();
+      doc.querySelector('.st-key-rev_sol_' + num + ' button')?.click();
+    };
+  });
+}, 300);
+</script>""", height=0)
         botones_paginas(total_rev, clave_rev)
 
     with col_der:
