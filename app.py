@@ -274,13 +274,20 @@ def error_periodo(periodo: str, f_ini, f_ter):
                 f"no corresponden al período {periodo} (semestre 1: enero–julio; semestre 2: agosto–diciembre).")
     return None
 
+def hoy_chile() -> date:
+    """Fecha de hoy en Chile (el servidor suele estar en UTC)."""
+    try:
+        return datetime.now(ZoneInfo("America/Santiago")).date()
+    except Exception:
+        return date.today()
+
 def periodo_vigente_actual() -> str:
-    hoy = date.today()
+    hoy = hoy_chile()
     sem = 1 if hoy.month <= 7 else 2
     return f"{hoy.year}-{sem}"
 
 def obtener_periodos_dinamicos(df_hechos: pd.DataFrame = None, ofertas: list = None) -> list:
-    hoy = date.today()
+    hoy = hoy_chile()
     vigente = periodo_vigente_actual()
     sem_actual = 1 if hoy.month <= 7 else 2
     siguiente = f"{hoy.year}-2" if sem_actual == 1 else f"{hoy.year + 1}-1"
@@ -2430,6 +2437,8 @@ defaults = {
     "doc_curso_activo": "TODOS",
     "aviso_correo": None,
     "gs_fuente": None,
+    "filtro_urgencia": False,
+    "filtro_periodo_actual": False,
     "gs_aviso": None,
 }
 for k, v in defaults.items():
@@ -2930,7 +2939,7 @@ def render_portal_docente():
     render_topbar()
     render_banner(
         f"Mis Cursos · {user['nombre_funcionario']}",
-        "Visualiza directamente las inasistencias aceptadas de tus asignaturas y paralelos asignados en cada período.",
+        "Visualiza las inasistencias aceptadas de tus asignaturas y paralelos asignados en el período vigente.",
         tag="Portal Docente",
     )
 
@@ -2938,11 +2947,11 @@ def render_portal_docente():
     _, _, _, ofertas = cargar_catalogos()
 
     mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == int(id_doc)]
-    periodos_doc = obtener_periodos_dinamicos(df_all, mis_ofertas)
+    per_sel = periodo_vigente_actual()  # los docentes solo acceden al período vigente
 
     col_p, col_b = st.columns([1.2, 2.8], gap="medium")
     with col_p:
-        per_sel = st.selectbox("Período académico", periodos_doc, index=0, key="doc_per_sel")
+        st.markdown(f'<div class="ucn-strip-info">Período vigente: <strong>{esc(per_sel)}</strong></div>', unsafe_allow_html=True)
     with col_b:
         busq_est = st.text_input("Buscar estudiante (opcional)", placeholder="Nombre o RUT del alumno...", key="doc_busq_est")
 
@@ -2950,8 +2959,7 @@ def render_portal_docente():
 
     if not ofertas_periodo:
         st.markdown(
-            f'<div class="ucn-strip-info">No tienes asignaturas asignadas registradas en el período <strong>{esc(per_sel)}</strong>. '
-            f'Puedes cambiar el período arriba para revisar otros semestres.</div>',
+            f'<div class="ucn-strip-info">No tienes asignaturas asignadas registradas en el período vigente <strong>{esc(per_sel)}</strong>.</div>',
             unsafe_allow_html=True,
         )
         return
@@ -3439,7 +3447,14 @@ def render_registrar_solicitud():
 
         asig_actual_obj = mapa_asig[asig_label]
         par_preview = paralelo_input.strip().upper()
-        doc_detectado = mapa_ofertas.get((periodo_sel, int(asig_actual_obj["id_asignatura"]), par_preview), "")
+        id_asig_sel = int(asig_actual_obj["id_asignatura"])
+        docs_por_par = {par: doc for (per, ida, par), doc in mapa_ofertas.items()
+                        if per == str(periodo_sel) and ida == id_asig_sel and doc}
+        if par_preview:
+            doc_detectado = docs_por_par.get(par_preview, "")
+        else:  # sin paralelo: si la asignatura tiene un único docente en el período, se completa al elegirla
+            unicos = sorted(set(docs_por_par.values()))
+            doc_detectado = unicos[0] if len(unicos) == 1 else ""
 
         d1, d2, d3, d4 = st.columns([1.0, 1.0, 1.25, 1.05], gap="small", vertical_alignment="bottom")
         with d1:
@@ -3451,11 +3466,15 @@ def render_registrar_solicitud():
                 "Docente del paralelo",
                 value=doc_detectado,
                 placeholder="Ej.: Carlos Silva (opcional)",
-                help="Si el paralelo ya fue cargado en este período se completa solo. Si el docente no existe, "
+                help="Se completa solo al elegir la asignatura si tiene un docente asociado en el período. Si el docente no existe, "
                      "se crea su cuenta automáticamente y luego completas sus datos en «Docentes».",
             )
             if docente_input.strip() and not existe_docente(docente_input, docentes):
                 st.caption("Docente nuevo: se creará su cuenta pendiente de datos.")
+            elif not par_preview and len(set(docs_por_par.values())) > 1:
+                st.caption("Varios docentes según el paralelo: "
+                           + "; ".join(f"{p}: {d}" for p, d in sorted(docs_por_par.items()))
+                           + ". Escribe el paralelo para completarlo.")
         with d4:
             agregar_clic = st.button("+ Agregar asignatura", type="secondary", use_container_width=True)
 
@@ -4027,6 +4046,58 @@ def _celda_grid(col, etiqueta: str, contenido_html: str, marcador: str = ""):
         unsafe_allow_html=True,
     )
 
+def dias_sin_resolver(fecha_ingreso) -> int:
+    return max(0, (hoy_chile() - fecha_ingreso).days) if isinstance(fecha_ingreso, date) else 0
+
+
+def entrega_html(fecha_ingreso, estado: str, mostrar_dias: bool) -> str:
+    txt = esc(fecha_ingreso.strftime("%d/%m/%Y")) if fecha_ingreso else ""
+    if mostrar_dias and estado == "En proceso" and isinstance(fecha_ingreso, date):
+        n = dias_sin_resolver(fecha_ingreso)
+        txt += f"<br><span style='font-size:12px;color:#B45309;'>{n} día(s) sin resolver</span>"
+    return txt
+
+
+def orden_solicitudes(df_fil: pd.DataFrame, urgencia: bool) -> list:
+    """Números de solicitud en el orden de la lista. Con urgencia: primero las «En proceso»,
+    de la más antigua a la más reciente; luego las ya resueltas (más nuevas primero)."""
+    if df_fil is None or df_fil.empty:
+        return []
+    res = df_fil.groupby("numero_solicitud", as_index=False).agg(
+        estado=("estado", "first"), entrega=("fecha_ingreso", "first"))
+    resueltas_o_todas = res.sort_values("numero_solicitud", ascending=False)
+    if not urgencia:
+        return [int(n) for n in resueltas_o_todas["numero_solicitud"]]
+    pend = res[res["estado"] == "En proceso"].copy()
+    pend["_f"] = pend["entrega"].map(lambda f: f if isinstance(f, date) else date.max)
+    pend = pend.sort_values(["_f", "numero_solicitud"])
+    resto = resueltas_o_todas[resueltas_o_todas["estado"] != "En proceso"]
+    return [int(n) for n in pend["numero_solicitud"]] + [int(n) for n in resto["numero_solicitud"]]
+
+
+def render_filtros_rapidos() -> tuple:
+    """Dos botones independientes (se activan y desactivan). Devuelve (urgencia, solo_periodo_actual)."""
+    act_u = bool(st.session_state.filtro_urgencia)
+    act_p = bool(st.session_state.filtro_periodo_actual)
+    b1, b2, _ = st.columns([2.3, 2.6, 5.1], gap="small")
+    if b1.button("⏳ Más urgentes primero", type="primary" if act_u else "secondary",
+                 use_container_width=True, key="btn_f_urgencia",
+                 help="Muestra arriba las solicitudes que llevan más tiempo sin resolverse."):
+        st.session_state.filtro_urgencia = not act_u
+        st.rerun()
+    if b2.button(f"📅 Solo período actual ({periodo_vigente_actual()})", type="primary" if act_p else "secondary",
+                 use_container_width=True, key="btn_f_periodo",
+                 help="Muestra únicamente las solicitudes del período vigente."):
+        st.session_state.filtro_periodo_actual = not act_p
+        st.rerun()
+    return act_u, act_p
+
+
+def limpiar_filtros_rapidos() -> None:
+    st.session_state.filtro_urgencia = False
+    st.session_state.filtro_periodo_actual = False
+
+
 # ==============================================================================
 # PANTALLA 04: CONSULTAR SOLICITUDES / CONSULTAR Y REVISAR
 # ==============================================================================
@@ -4066,6 +4137,7 @@ def render_consultar_revisar():
                 st.session_state.filtro_consulta_estado = est_q
                 st.rerun()
 
+        urg, solo_act = render_filtros_rapidos()
         st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
 
         df_fil = df.copy()
@@ -4074,6 +4146,8 @@ def render_consultar_revisar():
                 df_fil = filtrar_por_texto(df_fil, rut_q)
             if est_q != "Todos":
                 df_fil = df_fil[df_fil["estado"] == est_q]
+            if solo_act:
+                df_fil = df_fil[df_fil["periodo"] == periodo_vigente_actual()]
 
         if df_fil.empty:
             with st.container(border=True):
@@ -4090,13 +4164,16 @@ def render_consultar_revisar():
                 if st.button("Limpiar filtros", type="secondary"):
                     st.session_state.filtro_consulta_rut = ""
                     st.session_state.filtro_consulta_estado = "Todos"
+                    limpiar_filtros_rapidos()
                     st.rerun()
             return
 
-        numeros = sorted({int(n) for n in df_fil["numero_solicitud"]}, reverse=True)
-        clave_pag = f"pag_cons_{rut_q.strip()}_{est_q}"
+        numeros = orden_solicitudes(df_fil, urg)
+        clave_pag = f"pag_cons_{rut_q.strip()}_{est_q}_{int(urg)}{int(solo_act)}"
         visibles = numeros[rango_pagina(len(numeros), clave_pag)]
         df_fil = df_fil[df_fil["numero_solicitud"].isin(visibles)]
+        df_fil = (df_fil.assign(_ord=df_fil["numero_solicitud"].map({n: i for i, n in enumerate(visibles)}))
+                  .sort_values("_ord", kind="stable").drop(columns="_ord"))
         fisicas = solicitudes_fisicas(df)
 
         urls_tabla = urls_respaldos(
@@ -4123,7 +4200,7 @@ def render_consultar_revisar():
                             f"<strong>{esc(r['nombre_estudiante'])}</strong><br>"
                             f"<span style='font-size:12px;color:#64748B;'>{esc(r['rut_estudiante'])}</span>")
                 _celda_grid(cols[2], "Período", esc(r["periodo"]))
-                _celda_grid(cols[3], "Entrega", esc(f_ent))
+                _celda_grid(cols[3], "Entrega", entrega_html(r["fecha_ingreso"], r["estado"], urg))
                 _celda_grid(cols[4], "Asignatura",
                             f"Nivel {esc(r['semestre'])} · {esc(r['nombre_asignatura'])} · "
                             f"<strong>Par. {esc(r['paralelo'])}</strong>")
@@ -4173,6 +4250,7 @@ def render_consultar_revisar():
             st.session_state.filtro_revision_estado = est_q
             st.rerun()
 
+        urg, solo_act = render_filtros_rapidos()
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
 
         df_fil = df.copy()
@@ -4181,6 +4259,8 @@ def render_consultar_revisar():
                 df_fil = filtrar_por_texto(df_fil, rut_q)
             if est_q != "Todos":
                 df_fil = df_fil[df_fil["estado"] == est_q]
+            if solo_act:
+                df_fil = df_fil[df_fil["periodo"] == periodo_vigente_actual()]
 
         if df_fil.empty:
             with st.container(border=True):
@@ -4202,6 +4282,7 @@ def render_consultar_revisar():
                 if st.button("Limpiar filtros", type="secondary"):
                     st.session_state.filtro_consulta_rut = ""
                     st.session_state.filtro_revision_estado = "Todos"
+                    limpiar_filtros_rapidos()
                     st.rerun()
             return
 
@@ -4214,9 +4295,11 @@ def render_consultar_revisar():
             )
             .sort_values("numero_solicitud", ascending=False)
         )
+        orden_rev = orden_solicitudes(df_fil, urg)
+        resumen_sol = resumen_sol.set_index("numero_solicitud").loc[orden_rev].reset_index()
 
         total_rev = len(resumen_sol)
-        clave_rev = f"pag_rev_{rut_q.strip()}_{est_q}"
+        clave_rev = f"pag_rev_{rut_q.strip()}_{est_q}_{int(urg)}{int(solo_act)}"
         resumen_sol = resumen_sol.iloc[rango_pagina(total_rev, clave_rev)]
         fisicas = solicitudes_fisicas(df)
 
@@ -4234,7 +4317,7 @@ def render_consultar_revisar():
                 f"<tr{row_cls}>"
                 f"<td><span class='ucn-sol-id'>#{esc(r['numero_solicitud'])}</span></td>"
                 f"<td><strong>{esc(r['Estudiante'])}</strong></td>"
-                f"<td>{esc(f_ent)}</td>"
+                f"<td>{entrega_html(r['Entrega'], r['Estado'], urg)}</td>"
                 f"<td>{n_ant if n_ant or int(r['numero_solicitud']) not in fisicas else 'Físico'}</td>"
                 f"<td>{badge_estado_html(r['Estado'])}</td>"
                 f"</tr>"
@@ -5042,9 +5125,15 @@ def render_cargar_planilla():
         render_eciem_nav_pills(total_sol, en_proc)
         st.markdown(
             f'<div class="ucn-strip-ok">{res["validas"]} registro(s) cargado(s) en período {esc(res["periodo"])}. '
-            f'{res["errores"]} fila(s) omitida(s) por error o duplicado.</div>',
+            f'{res["errores"]} fila(s) omitida(s) por error.</div>',
             unsafe_allow_html=True,
         )
+        if res.get("duplicados"):
+            st.markdown(
+                f'<div class="ucn-strip-warn">{res["duplicados"]} registro(s) duplicado(s) ignorado(s): ya existían en el '
+                f'sistema o estaban repetidos en la planilla.</div>',
+                unsafe_allow_html=True,
+            )
         render_aviso_correo()
         for e in res.get("errores_adjuntos", []):
             st.markdown(f'<div class="ucn-strip-err">{esc(e)}</div>', unsafe_allow_html=True)
@@ -5258,11 +5347,13 @@ def render_cargar_planilla():
 
     vista_previa = []
     filas_validas = []
-    claves_vistas = set()
+    claves_vistas = {}  # clave de solicitud -> rangos de fechas ya incluidos
+    n_dup = 0           # filas duplicadas: se ignoran al cargar
 
     for _, row in df_raw.iterrows():
         fila_excel = f"{row['_hoja']} · {row['_fila']}" if varias_hojas else row["_fila"]
         errores_fila = []
+        es_dup = False
 
         rut_raw = texto_celda(row["Rut"])
         rut_norm = normalizar_rut(rut_raw)
@@ -5314,7 +5405,10 @@ def render_cargar_planilla():
 
         if not errores_fila:
             clave_u = (rut_norm, asig_obj["id_asignatura"], par_final, f_entrega.isoformat())
-            if clave_u in claves_vistas:
+            if (f_ini, f_ter) in claves_vistas.get(clave_u, ()):
+                es_dup = True
+                errores_fila.append("Registro repetido dentro de la planilla")
+            elif clave_u in claves_vistas:
                 errores_fila.append(
                     "Asignatura y paralelo repetidos para el mismo estudiante y fecha de entrega "
                     "(irían en la misma solicitud: une los rangos de fechas en una sola fila)"
@@ -5324,17 +5418,25 @@ def render_cargar_planilla():
                     df_all, rut_norm, asig_obj["id_asignatura"], par_final, f_ini, f_ter
                 )
                 if msg_bd:
+                    es_dup = True
                     errores_fila.append(msg_bd)
                 elif any(
                     v["rut_estudiante"] == rut_norm and v["id_asignatura"] == asig_obj["id_asignatura"]
                     and f_ini <= v["fecha_termino"] and f_ter >= v["fecha_inicio"]
                     for v in filas_validas
                 ):
+                    es_dup = True
                     errores_fila.append("Inasistencia duplicada o con fechas cruzadas dentro de la planilla")
                 else:
-                    claves_vistas.add(clave_u)
+                    claves_vistas.setdefault(clave_u, set()).add((f_ini, f_ter))
 
-        val_txt = "Válida" if not errores_fila else "Error: " + "; ".join(errores_fila)
+        if not errores_fila:
+            val_txt = "Válida"
+        elif es_dup:
+            val_txt = "Duplicada (se ignora): " + "; ".join(errores_fila)
+            n_dup += 1
+        else:
+            val_txt = "Error: " + "; ".join(errores_fila)
         vista_previa.append(
             (fila_excel, rut_vis or rut_raw, nom_raw, mail_raw or "—", asig_raw, par_final,
              (f"{doc_raw} (nuevo)" if doc_raw and not existe_docente(doc_raw, docentes) else doc_raw) or "—", f_ini.strftime("%d/%m/%Y") if f_ini else texto_celda(row["Fecha inicio"]), f_ter.strftime("%d/%m/%Y") if f_ter else texto_celda(row["Fecha Termino"]), val_txt)
@@ -5357,6 +5459,12 @@ def render_cargar_planilla():
                 }
             )
 
+    if n_dup:
+        st.markdown(
+            f'<div class="ucn-strip-warn">{n_dup} registro(s) duplicado(s): ya existen en el sistema o están repetidos '
+            f'en la planilla. Se ignorarán al cargar.</div>',
+            unsafe_allow_html=True,
+        )
     st.markdown(f'<div class="ucn-section-title">Vista previa: {esc(archivo.name)}</div>', unsafe_allow_html=True)
     st.caption("Justificante: apagado = físico; encendido = subes el archivo. Vale para toda la solicitud "
                "(mismo estudiante y fecha de entrega).")
@@ -5409,7 +5517,7 @@ def render_cargar_planilla():
     if es_auto and n_val == 0:
         st.markdown(
             f'<div class="ucn-strip-info">Carga automática: la planilla no tiene filas nuevas válidas '
-            f'({n_err} fila(s) omitida(s) por error o porque ya estaban cargadas).</div>',
+            f'({n_dup} duplicado(s) ignorado(s), {n_err - n_dup} fila(s) con error).</div>',
             unsafe_allow_html=True,
         )
         st.session_state["gs_fuente"] = None  # nada que confirmar: no bloquear la próxima carga automática
@@ -5502,7 +5610,8 @@ def render_cargar_planilla():
         lineas_mail = [
             f"Se cargó la planilla «{archivo.name}» con información nueva" + (" (carga automática desde Google Sheets)." if es_auto else "."),
             f"Período: {periodo_sel}",
-            f"Registros cargados: {n_val} · Solicitudes generadas: {len(mapa_sol)}",
+            f"Registros cargados: {n_val} · Solicitudes generadas: {len(mapa_sol)}"
+            + (f" · Duplicados ignorados: {n_dup}" if n_dup else ""),
         ] + [f"• {car}: {n} registro(s)" for car, n in conteo_carreras.items()] + [
             f"Cargada por: {st.session_state.usuario.get('nombre_funcionario', '')}"
         ]
@@ -5521,7 +5630,8 @@ def render_cargar_planilla():
             "archivo": archivo.name,
             "periodo": periodo_sel,
             "validas": n_val,
-            "errores": n_err,
+            "duplicados": n_dup,
+            "errores": n_err - n_dup,
             "docentes_nuevos": [d["nombre_docente"] for d in docentes[n_docentes_antes:]],
         }
         st.rerun()
