@@ -26,7 +26,10 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
+try:
+    import streamlit.components.v1 as components  # deprecado: solo se usa si st.iframe no existe
+except Exception:  # pragma: no cover
+    components = None
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -174,14 +177,34 @@ def css_boton_google(key: str) -> str:
     </style>
     """
 
+def ejecutar_js(html_js: str):
+    """Ejecuta HTML/JavaScript invisible en la página (guía Ucnin, clic en filas y tarjetas, cookie del perfil).
+    `st.components.v1.html` está deprecado y Streamlit lo retirará: se usa `st.iframe` cuando existe
+    (misma función: JavaScript con acceso a la página) y `components.html` solo en versiones antiguas.
+    Nunca debe romper la pantalla: si falla, la función se omite."""
+    try:
+        if hasattr(st, "iframe"):
+            st.iframe(html_js, height=1)      # st.iframe no acepta altura 0
+        elif components is not None:
+            components.html(html_js, height=0)
+    except Exception:
+        pass
+
+def incrustar_url(url: str, alto: int = 600):
+    """Muestra una página (por ejemplo, la vista previa de un PDF) dentro de la app."""
+    try:
+        if hasattr(st, "iframe"):
+            st.iframe(url, height=alto)
+        elif components is not None:
+            components.iframe(url, height=alto, scrolling=True)
+    except Exception:
+        pass
+
 def guardar_perfil_en_cookie(perfil: str):
     """Guarda el perfil elegido en una cookie del navegador: al volver de Google la sesión de
-    Streamlit se reinicia y esta cookie es la única forma de recordar qué perfil se eligió."""
-    components.html(
-        f"<script>try{{window.parent.document.cookie='perfil_login='+encodeURIComponent({perfil!r})+"
-        f"'; path=/; max-age=900; SameSite=Lax';}}catch(e){{}}</script>",
-        height=0,
-    )
+    Streamlit se reinicia. Es solo una ayuda: si falla, el acceso se decide por el correo."""
+    ejecutar_js(f"<script>try{{window.parent.document.cookie='perfil_login='+encodeURIComponent({perfil!r})+"
+                f"'; path=/; max-age=900; SameSite=Lax';}}catch(e){{}}</script>")
 
 def perfil_desde_cookie():
     try:
@@ -2211,7 +2234,7 @@ def render_respaldo(ruta, nombre: str = ""):
                     except Exception:
                         mostrado = False
                 if not mostrado and url:
-                    components.iframe(url, height=600, scrolling=True)
+                    incrustar_url(url, 600)
         except Exception as exc:
             st.warning(f"No se pudo cargar la vista previa ({type(exc).__name__}: {str(exc)[:150]}). Prueba el botón para abrir el archivo.")
         if url:
@@ -4221,7 +4244,7 @@ def render_consultar_revisar():
         with st.container(key="rev_botones"):
             for num in opciones_sol:
                 st.button(str(num), key=f"rev_sol_{num}", on_click=st.session_state.__setitem__, args=("rev_sel", num))
-        components.html("""<script>
+        ejecutar_js("""<script>
 setInterval(() => {
   const doc = window.parent.document;
   doc.querySelectorAll('.st-key-rev_tabla tbody tr').forEach(fila => {
@@ -4231,7 +4254,7 @@ setInterval(() => {
     };
   });
 }, 300);
-</script>""", height=0)
+</script>""")
         botones_paginas(total_rev, clave_rev)
 
     with col_der:
@@ -5740,7 +5763,7 @@ def render_gestion_docentes():
     render_eciem_nav_pills(total_sol, en_proc)
 
     st.markdown(CSS_DOCENTES, unsafe_allow_html=True)
-    components.html(_CLIC_TARJETAS_JS, height=0)
+    ejecutar_js(_CLIC_TARJETAS_JS)
     ver_id = st.session_state.get("doc_ver")
     doc_sel = next((d for d in docentes if int(d["id_docente"]) == ver_id), None)
 
@@ -6479,7 +6502,7 @@ def render_guia():
     bienvenida = ("", f"Soy Ucnin: {pagina}", GUIA_INTRO.get(pagina, bienvenida[2]))
     pasos = [{"q": q, "t": t, "d": d} for q, t, d in [bienvenida] + GUIA_PAGINAS.get(pagina, [])]
     config = {"pasos": pasos, "img": UCNIN_PNG, "clave": f"ucnin_guia_{pagina}"}
-    components.html(_GUIA_JS.replace("__CONFIG__", json.dumps(config)), height=0)
+    ejecutar_js(_GUIA_JS.replace("__CONFIG__", json.dumps(config)))
 
 # ==============================================================================
 # ENRUTADOR PRINCIPAL
