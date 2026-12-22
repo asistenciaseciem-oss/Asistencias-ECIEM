@@ -4,6 +4,7 @@ import base64
 import csv
 import difflib
 import hashlib
+import time
 import html
 import io
 import numbers
@@ -2468,8 +2469,8 @@ def _contenido_mi_cuenta():
         error = "Ingresa un correo válido."
     elif not actual:
         error = "Ingresa tu contraseña actual para confirmar los cambios."
-    elif nueva and len(nueva) < 6:
-        error = "La nueva contraseña debe tener al menos 6 caracteres."
+    elif nueva and len(nueva) < 8:
+        error = "La nueva contraseña debe tener al menos 8 caracteres."
     elif nueva and len(nueva.encode("utf-8")) > 72:
         error = "La nueva contraseña es demasiado larga (máximo 72 caracteres)."
     elif nueva != repetida:
@@ -2911,6 +2912,24 @@ def _login_google_autorizado(correo_g: str):
 # ==============================================================================
 # PANTALLA 01: INICIAR SESIÓN (SECRETARÍA / JEFATURA / DOCENTE + REGISTRO)
 # ==============================================================================
+MAX_INTENTOS, MINUTOS_BLOQUEO = 5, 15
+
+@st.cache_resource
+def _intentos_fallidos() -> dict:
+    """Compartido entre todas las sesiones: recargar la página no reinicia la cuenta."""
+    return {}
+
+def minutos_bloqueado(correo: str) -> int:
+    ahora = time.time()
+    fallos = [t for t in _intentos_fallidos().get(correo, []) if ahora - t < MINUTOS_BLOQUEO * 60]
+    _intentos_fallidos()[correo] = fallos
+    if len(fallos) < MAX_INTENTOS:
+        return 0
+    return int((fallos[-MAX_INTENTOS] + MINUTOS_BLOQUEO * 60 - ahora) // 60) + 1
+
+def registrar_fallo(correo: str):
+    _intentos_fallidos().setdefault(correo, []).append(time.time())
+
 def render_login():
     fondo_css = (
         f"linear-gradient(90deg, rgba(0, 45, 114, 0.88) 0%, rgba(0, 58, 112, 0.78) 52%, rgba(0, 58, 112, 0.65) 100%), url('{FONDO_CAMPUS_B64}')"
@@ -3096,6 +3115,11 @@ def render_login():
                     ph_err.markdown('<div class="ucn-strip-err">Ingresa un correo válido.</div>', unsafe_allow_html=True)
                     return
 
+                espera = minutos_bloqueado(mail_clean)
+                if espera:
+                    ph_err.markdown(f'<div class="ucn-strip-err">Demasiados intentos fallidos. Espera {espera} min.</div>', unsafe_allow_html=True)
+                    return
+
                 if perfil == "Docente":
                     # La contraseña se verifica dentro de Supabase (hash bcrypt), nunca se lee desde la app
                     try:
@@ -3104,12 +3128,14 @@ def render_login():
                         ph_err.markdown('<div class="ucn-strip-err">No se pudo verificar el acceso. Intenta de nuevo.</div>', unsafe_allow_html=True)
                         return
                     if not res.data:
+                        registrar_fallo(mail_clean)
                         ph_err.markdown('<div class="ucn-strip-err">Correo o contraseña incorrectos.</div>', unsafe_allow_html=True)
                         return
                     if not res.data[0].get("activo", True):
                         ph_err.markdown('<div class="ucn-strip-err">Tu cuenta docente se encuentra inactiva.</div>', unsafe_allow_html=True)
                         return
                     doc = res.data[0]
+                    _intentos_fallidos().pop(mail_clean, None)
                     st.session_state.usuario = {
                         "id_funcionario": doc["id_docente"],
                         "nombre_funcionario": doc["nombre_docente"],
@@ -3128,6 +3154,7 @@ def render_login():
                         ph_err.markdown('<div class="ucn-strip-err">No se pudo verificar el acceso. Intenta de nuevo.</div>', unsafe_allow_html=True)
                         return
                     if not res.data:
+                        registrar_fallo(mail_clean)
                         ph_err.markdown('<div class="ucn-strip-err">Usuario o contraseña incorrectos.</div>', unsafe_allow_html=True)
                         return
                     user = res.data[0]
@@ -3138,6 +3165,7 @@ def render_login():
                         ph_err.markdown('<div class="ucn-strip-err">Tu cuenta de Jefatura no tiene una carrera asignada. '
                                     'Pide al administrador que la agregue.</div>', unsafe_allow_html=True)
                         return
+                    _intentos_fallidos().pop(mail_clean, None)
                     st.session_state.usuario = {
                         "id_funcionario": user["id_funcionario"],
                         "nombre_funcionario": user["nombre_funcionario"],
@@ -6062,6 +6090,49 @@ CSS_DOCENTES = """<style>
 </style>"""
 
 
+_CSS_FICHA = (
+    "<style>.fd{background:#fff;border:1px solid #DCE3EE;border-radius:18px;overflow:hidden;margin-bottom:12px;"
+    "box-shadow:0 8px 24px rgba(0,45,114,.08)}"
+    ".fd-top{height:92px;background:linear-gradient(120deg,#002D72,#003A70 60%,#E87722)}"
+    ".fd-cab{display:flex;flex-wrap:wrap;gap:20px;padding:0 28px;align-items:flex-end}"
+    ".fd-cab .doc-foto{margin:-46px 0 0;border:5px solid #fff;width:104px;height:104px;line-height:94px;font-size:34px}"
+    ".fd-id{flex:1;min-width:220px;padding-top:14px}.fd-id b{display:block;font-size:24px;color:#002D72}"
+    ".fd-id a{color:#5B6676;overflow-wrap:anywhere}"
+    ".fd-pill{padding:5px 14px;border-radius:20px;font-size:13px;font-weight:700;background:#E7F5EC;color:#17663A}"
+    ".fd-pill.off{background:#ECEFF3;color:#5B6676}.fd-pill.pend{background:#FFF4CC;color:#7A5B00}"
+    ".fd-datos,.fd-cursos{display:grid;gap:12px;padding:0 28px;margin-top:20px}"
+    ".fd-datos{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}"
+    ".fd-dato{background:#F5F8FD;border-radius:12px;padding:12px 16px;font-size:12px;color:#5B6676}"
+    ".fd-dato b{display:block;font-size:22px;color:#002D72}"
+    ".fd h4{margin:22px 28px 0;padding:0;font-size:16px;color:#1E293B}"
+    ".fd-cursos{grid-template-columns:repeat(auto-fill,minmax(240px,1fr));margin:10px 0 24px}"
+    ".fd-curso{border:1px solid #DCE3EE;border-left:5px solid #E87722;border-radius:12px;padding:14px 16px}"
+    ".fd-curso b{display:block;color:#002D72;margin-bottom:8px}"
+    ".fd-curso span{display:inline-block;background:#EEF2F8;border-radius:8px;padding:2px 9px;margin-right:6px;font-size:12px}"
+    "</style>")
+
+def ficha_docente_html(doc: dict, ofertas_doc: list) -> str:
+    """Ficha del docente: cabecera, resumen y una tarjeta por curso."""
+    clase, texto = estado_docente(doc)
+    correo = ("Sin correo registrado" if docente_pendiente(doc)
+              else f'<a href="mailto:{esc(doc["email"])}">{esc(doc["email"])}</a>')
+    cursos = sorted(ofertas_doc, key=lambda o: str(o.get("periodo", "")), reverse=True)
+    tarjetas = "".join(
+        f'<div class="fd-curso"><b>{esc((o.get("dim_asignatura") or {}).get("nombre_asignatura", "?"))}</b>'
+        f'<span>Paralelo {esc(o.get("paralelo", "A"))}</span><span>{esc(o.get("periodo", ""))}</span></div>'
+        for o in cursos
+    ) or '<div class="fd-dato">Sin asignaturas asociadas.</div>'
+    datos = [
+        (len({(o.get("dim_asignatura") or {}).get("nombre_asignatura") for o in cursos}), "Asignaturas"),
+        (len(cursos), "Cursos asignados"),
+        (esc(cursos[0].get("periodo", "")) if cursos else "Sin cursos", "Último período"),
+    ]
+    resumen = "".join(f'<div class="fd-dato"><b>{v}</b>{t}</div>' for v, t in datos)
+    return (f'{_CSS_FICHA}<div class="fd"><div class="fd-top"></div><div class="fd-cab">{foto_docente_html(doc)}'
+            f'<div class="fd-id"><b>{esc(doc["nombre_docente"])}</b>{correo}</div>'
+            f'<span class="fd-pill {clase}">{texto}</span></div><div class="fd-datos">{resumen}</div>'
+            f'<h4>Asignaturas que dicta</h4><div class="fd-cursos">{tarjetas}</div></div>')
+
 # Hace que tocar la tarjeta equivalga a pulsar su botón «Ver ficha»
 _CLIC_TARJETAS_JS = """<script>
 setInterval(() => {
@@ -6221,29 +6292,14 @@ def render_gestion_docentes():
             st.session_state["edit_doc_id"] = None
             st.rerun()
         mis_ofertas = [o for o in ofertas if int(o["id_docente"]) == ver_id]
-        with st.container(border=True):
-            f1, f2 = st.columns([1, 4], vertical_alignment="center")
-            f1.markdown(foto_docente_html(doc_sel), unsafe_allow_html=True)
-            correo = "Sin correo registrado" if docente_pendiente(doc_sel) else doc_sel["email"]
-            f2.markdown(
-                f'<div class="doc-nombre" style="font-size:22px">{esc(doc_sel["nombre_docente"])}</div>'
-                f'<div class="doc-sub" style="font-size:14px">{esc(correo)}</div>'
-                f'<div class="doc-estado">{estado_docente(doc_sel)[1]}</div>',
-                unsafe_allow_html=True,
-            )
-            st.markdown("**Asignaturas que dicta**")
-            for o in mis_ofertas:
-                a = o.get("dim_asignatura") or {}
-                st.markdown(f"- {a.get('nombre_asignatura', '?')} · Paralelo {o.get('paralelo', 'A')} · {o.get('periodo', '')}")
-            if not mis_ofertas:
-                st.caption("Sin asignaturas asociadas.")
-            if st.button("Editar cuenta", key=f"edit_doc_{ver_id}", type="primary"):
-                st.session_state["edit_doc_id"] = ver_id
-                st.session_state["edit_doc_nombre"] = doc_sel["nombre_docente"]
-                st.session_state["edit_doc_email"] = "" if docente_pendiente(doc_sel) else doc_sel["email"]
-                st.session_state["edit_doc_pendiente"] = docente_pendiente(doc_sel)
-                st.session_state["edit_doc_activo"] = bool(doc_sel.get("activo", True)) or docente_pendiente(doc_sel)
-                st.rerun()
+        st.markdown(ficha_docente_html(doc_sel, mis_ofertas), unsafe_allow_html=True)
+        if st.button("Editar cuenta", key=f"edit_doc_{ver_id}", type="primary"):
+            st.session_state["edit_doc_id"] = ver_id
+            st.session_state["edit_doc_nombre"] = doc_sel["nombre_docente"]
+            st.session_state["edit_doc_email"] = "" if docente_pendiente(doc_sel) else doc_sel["email"]
+            st.session_state["edit_doc_pendiente"] = docente_pendiente(doc_sel)
+            st.session_state["edit_doc_activo"] = bool(doc_sel.get("activo", True)) or docente_pendiente(doc_sel)
+            st.rerun()
 
     else:
         st.info("No hay docentes registrados.")
@@ -6274,7 +6330,7 @@ def render_gestion_docentes():
             with ec2:
                 es_pend = st.session_state.get("edit_doc_pendiente", False)
                 nuevo_pass = st.text_input(
-                    "Contraseña (obligatoria, mínimo 6 caracteres)" if es_pend else "Nueva contraseña (dejar vacío para no cambiar)",
+                    "Contraseña (obligatoria, mínimo 8 caracteres)" if es_pend else "Nueva contraseña (dejar vacío para no cambiar)",
                     type="password", key="edit_pass", placeholder="••••••",
                 )
                 nuevo_activo = st.checkbox("Cuenta activa", value=st.session_state["edit_doc_activo"], key="edit_activo")
@@ -6337,10 +6393,10 @@ def render_gestion_docentes():
                     errores.append("Ya existe otro docente con ese correo.")
                 if nuevo_email.strip().lower().endswith("@" + DOMINIO_DOCENTE_PENDIENTE):
                     errores.append("Ingresa el correo institucional real del docente.")
-                if st.session_state.get("edit_doc_pendiente") and len(nuevo_pass) < 6:
-                    errores.append("Define una contraseña de al menos 6 caracteres para el docente.")
-                elif nuevo_pass.strip() and len(nuevo_pass) < 6:
-                    errores.append("La contraseña debe tener al menos 6 caracteres.")
+                if st.session_state.get("edit_doc_pendiente") and len(nuevo_pass) < 8:
+                    errores.append("Define una contraseña de al menos 8 caracteres para el docente.")
+                elif nuevo_pass.strip() and len(nuevo_pass) < 8:
+                    errores.append("La contraseña debe tener al menos 8 caracteres.")
                 per_add = periodos_opc[0] if periodos_opc else ""
                 for a in st.session_state.get(f"edit_asig_add_{ed_id}", []):
                     otro = curso_ocupado.get((per_add, int(a), "A"))
