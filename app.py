@@ -95,19 +95,21 @@ def fila_funcionario(id_funcionario) -> dict:
 
 ROLES_CON_CARRERA = ("Secretaría", "Jefatura de Carrera")
 
-# Carrera de cada Secretaría. La guardada en dim_funcionario tiene prioridad sobre esto.
-CARRERA_SECRETARIA_POR_CORREO = {"secretaria.ingeco@ucn.cl": "Ingeniería Comercial"}
+# Carrera de cada Secretaría. Para estas cuentas el correo manda sobre lo guardado en dim_funcionario.
+CARRERA_SECRETARIA_POR_CORREO = {
+    "secretaria.iicg@ucn.cl": "Ingeniería en Información y Control de Gestión",
+    "secretaria.ingeco@ucn.cl": "Ingeniería Comercial",
+}
 CARRERA_SECRETARIA_POR_DEFECTO = "Ingeniería en Información y Control de Gestión"
 
 def carrera_asignada(user: dict):
     """Carrera propia del usuario: la de dim_funcionario o, si no, la de CARRERA_POR_CORREO."""
     user = user or {}
-    if user.get("carrera"):
-        return user["carrera"]
     correo = str(user.get("email", "")).strip().lower()
     if user.get("rol") == "Secretaría":
-        return CARRERA_SECRETARIA_POR_CORREO.get(correo, CARRERA_SECRETARIA_POR_DEFECTO)
-    return CARRERA_POR_CORREO.get(correo)
+        return (CARRERA_SECRETARIA_POR_CORREO.get(correo) or user.get("carrera")
+                or CARRERA_SECRETARIA_POR_DEFECTO)
+    return user.get("carrera") or CARRERA_POR_CORREO.get(correo)
 
 def solo_mi_carrera() -> bool:
     """Estado del interruptor «Solo mi carrera» (encendido al iniciar cada sesión)."""
