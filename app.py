@@ -582,6 +582,25 @@ html body div.stButton button[data-testid="stBaseButton-secondary"]:hover {
     -webkit-text-fill-color: #003A70 !important;
 }
 
+/* VENTANAS EMERGENTES (Mi cuenta): claras también con el tema oscuro */
+html body div[data-testid="stDialog"] div[role="dialog"] { background: #FFFFFF !important; color: #1E293B !important;
+    border-radius: 20px !important; border-top: 7px solid #003A70; box-shadow: 0 24px 60px rgba(0,20,60,.35) !important; }
+html body div[role="dialog"] h1, html body div[role="dialog"] h2, html body div[role="dialog"] [data-testid="stHeading"] *,
+html body div[role="dialog"] > div:first-child { color: #002D72 !important; }
+html body div[role="dialog"] button[aria-label="Close"] { color: #5B6676 !important; }
+html body div[role="dialog"] [data-testid="stWidgetLabel"], html body div[role="dialog"] [data-testid="stWidgetLabel"] * {
+    background: transparent !important; color: #334155 !important; }
+html body div[role="dialog"] [data-baseweb="input"] { border: 1px solid #C9D4E5 !important; border-radius: 12px !important;
+    overflow: hidden; background: #F8FAFD !important; }
+html body div[role="dialog"] [data-baseweb="input"] * { background-color: transparent !important; color: #1E293B !important; }
+html body div[role="dialog"] [data-baseweb="input"]:focus-within { border-color: #E87722 !important;
+    box-shadow: 0 0 0 3px rgba(232,119,34,.18); }
+.cta-card { display: flex; align-items: center; gap: 14px; padding: 16px; border-radius: 16px; margin-bottom: 12px;
+    background: linear-gradient(120deg, #002D72, #003A70 65%, #E87722); }
+.cta-card .cta-av { flex: none; width: 52px; height: 52px; line-height: 52px; border-radius: 50%; text-align: center;
+    background: #FFFFFF; color: #002D72; font-weight: 700; font-size: 18px; }
+.cta-card b { display: block; color: #FFFFFF; font-size: 17px; }
+.cta-card small { color: #DCE6F5; font-size: 13px; }
 /* Botón de formulario secundario (Cancelar en «Mi cuenta») */
 html body div.stFormSubmitButton button[kind="secondaryFormSubmit"],
 html body div.stFormSubmitButton button[data-testid="stBaseButton-secondaryFormSubmit"] {
@@ -2415,21 +2434,34 @@ def _hash_bcrypt(clave: str):
         return None
     return bcrypt.hashpw(clave.encode("utf-8"), bcrypt.gensalt(prefix=b"2a")).decode("utf-8")
 
+def fila_cuenta(usuario: dict) -> dict:
+    """Cuenta del usuario conectado: los docentes están en dim_docente, no en dim_funcionario."""
+    if usuario["rol"] != "Docente":
+        return fila_funcionario(usuario["id_funcionario"])
+    try:
+        filas = supabase.table("dim_docente").select("*").eq("id_docente", usuario["id_funcionario"]).execute().data
+    except Exception:
+        return {}
+    return dict(filas[0]) if filas else {}
+
 def actualizar_cuenta(usuario: dict, correo_nuevo: str, clave_actual: str, clave_nueva: str) -> tuple:
     """Guarda correo y/o contraseña y comprueba que se pueda iniciar sesión con ellos.
     Si la comprobación falla, restaura los datos anteriores. Devuelve (ok, mensaje)."""
     uid = usuario["id_funcionario"]
+    es_docente = usuario["rol"] == "Docente"
+    tabla, col_id = ("dim_docente", "id_docente") if es_docente else ("dim_funcionario", "id_funcionario")
 
     def puede_entrar(correo: str, clave: str) -> bool:
-        res = supabase.rpc(
-            "login_funcionario", {"p_email": correo, "p_rol": usuario["rol"], "p_contrasena": clave}
-        ).execute()
-        return any(str(f.get("id_funcionario")) == str(uid) for f in res.data or [])
+        args = {"p_email": correo, "p_contrasena": clave}
+        if not es_docente:
+            args["p_rol"] = usuario["rol"]
+        res = supabase.rpc("login_docente" if es_docente else "login_funcionario", args).execute()
+        return any(str(f.get(col_id)) == str(uid) for f in res.data or [])
 
     def guardar(datos: dict):
-        supabase.table("dim_funcionario").update(datos).eq("id_funcionario", uid).execute()
+        supabase.table(tabla).update(datos).eq(col_id, uid).execute()
 
-    previo = fila_funcionario(uid)
+    previo = fila_cuenta(usuario)
     if not previo.get("contrasena"):
         return False, "No se pudo leer tu cuenta en la base de datos. No se cambió nada."
     try:
@@ -2444,13 +2476,18 @@ def actualizar_cuenta(usuario: dict, correo_nuevo: str, clave_actual: str, clave
         cifrada = _hash_bcrypt(clave_nueva)
         if not cifrada:
             return False, "No se puede cambiar la contraseña: falta instalar «bcrypt». No se cambió nada."
-        datos["contrasena"] = cifrada
+        # Docentes: se envía igual que desde Secretaría, para que la base la cifre una sola vez
+        datos["contrasena"] = clave_nueva if es_docente else cifrada
         anteriores["contrasena"] = previo["contrasena"]  # solo se restaura si se tocó
     error = "La base de datos no aceptó el cambio."
     try:
         guardar(datos)
         if puede_entrar(correo_nuevo, clave_nueva or clave_actual):
             return True, "Tus datos se actualizaron. Úsalos en el próximo inicio de sesión."
+        if es_docente and clave_nueva:  # la base no la cifró: se guarda ya cifrada
+            guardar({"contrasena": cifrada})
+            if puede_entrar(correo_nuevo, clave_nueva):
+                return True, "Tu contraseña se actualizó. Úsala en el próximo inicio de sesión."
     except Exception as exc:
         error = mensaje_error_bd(exc)
     try:
@@ -2461,21 +2498,23 @@ def actualizar_cuenta(usuario: dict, correo_nuevo: str, clave_actual: str, clave
 
 def _contenido_mi_cuenta():
     usuario = st.session_state.usuario
-    fila = fila_funcionario(usuario["id_funcionario"])
+    fila = fila_cuenta(usuario)
     correo_actual = str(fila.get("email") or usuario.get("email", "")).strip().lower()
     # Sin la columna «carrera», la Jefatura se identifica por su correo: cambiarlo le quitaría el acceso
-    correo_fijo = usuario["rol"] == "Jefatura de Carrera" and not fila.get("carrera")
+    es_docente = usuario["rol"] == "Docente"
+    correo_fijo = es_docente or (usuario["rol"] == "Jefatura de Carrera" and not fila.get("carrera"))
 
+    nombre = str(usuario.get("nombre_funcionario", "")).strip()
+    iniciales = "".join(p[0] for p in nombre.split()[:2]).upper()
     st.markdown(
-        f'<div class="ucn-soft-box" style="margin-bottom:10px;"><div class="ucn-soft-box-title">'
-        f'{esc(usuario.get("nombre_funcionario", ""))}</div>'
-        f'<div class="ucn-soft-box-sub">{esc(usuario["rol"])}</div></div>',
+        f'<div class="cta-card"><span class="cta-av">{esc(iniciales)}</span>'
+        f'<div><b>{esc(nombre)}</b><small>{esc(usuario["rol"])}</small></div></div>',
         unsafe_allow_html=True,
     )
     with st.form("form_mi_cuenta", border=False):
         correo = st.text_input("Correo institucional", value=correo_actual, disabled=correo_fijo, key="cta_correo")
         if correo_fijo:
-            st.caption("El correo de Jefatura se podrá editar cuando se ejecute migracion_mi_cuenta.sql en Supabase.")
+            st.caption("El correo de tu cuenta docente lo administra Secretaría." if es_docente else "El correo de Jefatura se podrá editar cuando se ejecute migracion_mi_cuenta.sql en Supabase.")
         actual = st.text_input("Contraseña actual", type="password", key="cta_actual")
         nueva = st.text_input("Nueva contraseña", type="password", key="cta_nueva",
                               placeholder="Déjala vacía para no cambiarla")
