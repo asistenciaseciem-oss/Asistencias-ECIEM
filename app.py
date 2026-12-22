@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import csv
 import difflib
+import hashlib
 import html
 import io
 import numbers
@@ -5663,6 +5664,8 @@ CSS_DOCENTES = """<style>
 [class*="st-key-doccard_"]:hover .doc-foto { transform:scale(1.1); }
 @media (prefers-reduced-motion: reduce) {
   [class*="st-key-doccard_"], .doc-card, .doc-foto { transition:none !important; transform:none !important; } }
+[class*="st-key-doccard_"] [data-testid="stElementContainer"]:has(button),
+[class*="st-key-ver_doc_"] { display:none !important; }
 .doc-foto { transition:transform .2s ease; position:relative; width:84px; height:84px; margin:0 auto 10px; border-radius:50%; overflow:hidden;
   background:#003A70; color:#fff; font-size:28px; font-weight:700; line-height:84px; text-align:center; }
 .doc-foto span { position:absolute; inset:0; background-size:cover; background-position:center; }
@@ -5677,6 +5680,9 @@ CSS_DOCENTES = """<style>
 _CLIC_TARJETAS_JS = """<script>
 setInterval(() => {
   window.parent.document.querySelectorAll('.doc-card').forEach(card => {
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); card.click(); } };
     card.onclick = () => {
       const b = card.closest('[class*="st-key-doccard_"]')?.querySelector('button');
       if (b) b.click();
@@ -5699,6 +5705,11 @@ def foto_docente_html(d: dict) -> str:
     capa = ""
     if foto.startswith("https://") and not any(c in foto for c in "\'()\""):
         capa = f"<span style=\"background-image:url('{esc(foto)}')\"></span>"
+    correo = str(d.get("email") or "").strip().lower()
+    if correo and not docente_pendiente(d):
+        huella = hashlib.sha256(correo.encode()).hexdigest()
+        # d=404: si el correo no tiene foto, no se pinta nada y se ven las iniciales
+        capa = f"<span style=\"background-image:url('https://www.gravatar.com/avatar/{huella}?s=200&d=404')\"></span>" + capa
     gris = " off" if estado_docente(d)[0] != "on" else ""
     return f'<div class="doc-foto{gris}">{esc(iniciales)}{capa}</div>'
 
