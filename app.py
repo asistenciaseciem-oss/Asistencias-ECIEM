@@ -976,6 +976,8 @@ div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) .ucn-file-link {
     margin: 1px 0;
     word-break: break-all;
 }
+/* Sin el ícono de enlace que Streamlit agrega a los títulos */
+[data-testid="stHeaderActionElements"] { display:none !important; }
 </style>
 """
 # ==============================================================================
@@ -6282,8 +6284,12 @@ GUIA_PAGINAS = {
         ("Resolución", "Accesos", "Autoriza o rechaza a los docentes que piden acceso."),
     ],
     "Docente": [
-        ("Todos mis cursos", "Tus cursos", "Filtra las inasistencias por curso."),
-        ("Descargar mi nómina", "Nómina", "Descarga tu nómina en Excel."),
+        ("Período académico", "Período", "Elige el semestre que quieres revisar."),
+        ("Buscar estudiante", "Buscar", "Escribe un nombre o RUT para ver solo a ese estudiante."),
+        ("Todos mis cursos", "Tus cursos", "Muestra todos tus cursos. Para ver uno solo, elígelo en la lista de al lado."),
+        ("@.ucn-kpi-card", "Resumen", "Justificaciones aceptadas, estudiantes distintos y las aceptadas en los últimos 7 días."),
+        ("@.ucn-table-wrap", "Nómina", "Quién faltó, a qué asignatura y entre qué fechas. Solo aparecen las solicitudes aceptadas."),
+        ("Descargar mi nómina", "Descargar", "Baja en Excel la nómina que estás viendo, con los filtros aplicados."),
     ],
 }
 
