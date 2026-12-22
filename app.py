@@ -31,6 +31,7 @@ try:
 except Exception:  # pragma: no cover
     components = None
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
@@ -77,6 +78,14 @@ CARRERA_POR_CORREO = {
     "jc.iicg.cqbo@ucn.cl": "Ingeniería en Información y Control de Gestión",
     "jc.ico.cqbo@ucn.cl": "Ingeniería Comercial",
 }
+
+def fila_funcionario(id_funcionario) -> dict:
+    """Fila de dim_funcionario (Secretaría / Jefatura); {} si no se puede leer."""
+    try:
+        filas = supabase.table("dim_funcionario").select("*").eq("id_funcionario", id_funcionario).execute().data
+    except Exception:
+        return {}
+    return dict(filas[0]) if filas else {}
 
 def carrera_del_usuario(user: dict):
     """Carrera asignada al usuario (None = sin restricción).
@@ -484,58 +493,106 @@ html body [data-testid="stVerticalBlockBorderWrapper"] {
 }
 
 /* BOTONES TIPO PÍLDORA ECIEM / UCN */
-html body div.stButton > button,
-html body div.stDownloadButton > button,
-html body div.stFormSubmitButton > button {
+/* El texto nunca se recorta: si no cabe en una línea, el botón crece en alto */
+html body div.stButton button *,
+html body div.stDownloadButton button *,
+html body div.stFormSubmitButton button * {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    line-height: 1.2 !important;
+    word-break: normal !important;
+    overflow-wrap: normal !important;
+}
+html body div.stButton button,
+html body div.stDownloadButton button,
+html body div.stFormSubmitButton button { height: auto !important; min-height: 42px !important; }
+/* Ventanas intermedias: los botones pasan a otra fila antes que partir una palabra */
+@media (min-width: 769px) and (max-width: 1200px) {
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker),
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-header-bar),
+    html body .stApp div[data-testid="stHorizontalBlock"]:has([class*="st-key-ac_"]):not(:has([data-testid="stHorizontalBlock"])) {
+        flex-wrap: wrap !important; row-gap: 10px !important;
+    }
+    html body .stApp div[data-testid="stHorizontalBlock"]:has([class*="st-key-ac_"]):not(:has([data-testid="stHorizontalBlock"])) > div {
+        flex: 1 1 auto !important; width: auto !important; min-width: max-content !important;
+    }
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) > div {
+        flex: 0 0 auto !important; width: auto !important; min-width: max-content !important;
+    }
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-header-bar) > div {
+        flex: 1 1 0 !important; width: auto !important; min-width: max-content !important;
+    }
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-header-bar) > div:first-child {
+        flex: 1 0 100% !important; min-width: 100% !important; margin-bottom: 12px !important;
+    }
+}
+html body div.stButton button,
+html body div.stDownloadButton button,
+html body div.stFormSubmitButton button {
     border-radius: 999px !important;
     min-height: 42px !important;
-    height: 42px !important;
+    height: auto !important;
     font-weight: 600 !important;
     font-size: 13.5px !important;
-    padding: 0 18px !important;
+    padding: 6px 16px !important;
     transition: all 0.16s ease !important;
     box-shadow: none !important;
     margin: 0 !important;
 }
 
-html body div.stButton > button[kind="primary"],
-html body div.stButton > button[data-testid="stBaseButton-primary"],
-html body div.stDownloadButton > button[kind="primary"],
-html body div.stDownloadButton > button[data-testid="stBaseButton-primary"],
-html body div.stFormSubmitButton > button,
-html body div.stFormSubmitButton > button[kind="primary"],
-html body div.stFormSubmitButton > button[data-testid="stBaseButton-primaryFormSubmit"] {
+html body div.stButton button[kind="primary"],
+html body div.stButton button[data-testid="stBaseButton-primary"],
+html body div.stDownloadButton button[kind="primary"],
+html body div.stDownloadButton button[data-testid="stBaseButton-primary"],
+html body div.stFormSubmitButton button,
+html body div.stFormSubmitButton button[kind="primary"],
+html body div.stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"] {
     background-color: #003A70 !important;
     border: 1px solid #003A70 !important;
     color: #FFFFFF !important;
     -webkit-text-fill-color: #FFFFFF !important;
 }
-html body div.stButton > button[kind="primary"]:hover,
-html body div.stButton > button[data-testid="stBaseButton-primary"]:hover,
-html body div.stDownloadButton > button[kind="primary"]:hover,
-html body div.stFormSubmitButton > button:hover,
-html body div.stFormSubmitButton > button[data-testid="stBaseButton-primaryFormSubmit"]:hover {
+html body div.stButton button[kind="primary"]:hover,
+html body div.stButton button[data-testid="stBaseButton-primary"]:hover,
+html body div.stDownloadButton button[kind="primary"]:hover,
+html body div.stFormSubmitButton button:hover,
+html body div.stFormSubmitButton button[data-testid="stBaseButton-primaryFormSubmit"]:hover {
     background-color: #002D72 !important;
     border-color: #002D72 !important;
     color: #FFFFFF !important;
     -webkit-text-fill-color: #FFFFFF !important;
 }
 
-html body div.stButton > button[kind="secondary"],
-html body div.stButton > button[data-testid="stBaseButton-secondary"],
-html body div.stDownloadButton > button[kind="secondary"],
-html body div.stFormSubmitButton > button[kind="secondary"] {
+html body div.stButton button[kind="secondary"],
+html body div.stButton button[data-testid="stBaseButton-secondary"],
+html body div.stDownloadButton button[kind="secondary"],
+html body div.stFormSubmitButton button[kind="secondary"] {
     background-color: #EEF3F8 !important;
     border: 1px solid #CBD5E1 !important;
     color: #0F172A !important;
     -webkit-text-fill-color: #0F172A !important;
 }
-html body div.stButton > button[kind="secondary"]:hover,
-html body div.stButton > button[data-testid="stBaseButton-secondary"]:hover {
+html body div.stButton button[kind="secondary"]:hover,
+html body div.stButton button[data-testid="stBaseButton-secondary"]:hover {
     background-color: #E1EAF4 !important;
     border-color: #003A70 !important;
     color: #003A70 !important;
     -webkit-text-fill-color: #003A70 !important;
+}
+
+/* Botón de formulario secundario (Cancelar en «Mi cuenta») */
+html body div.stFormSubmitButton button[kind="secondaryFormSubmit"],
+html body div.stFormSubmitButton button[data-testid="stBaseButton-secondaryFormSubmit"] {
+    background-color: #EEF3F8 !important;
+    border: 1px solid #CBD5E1 !important;
+    color: #0F172A !important;
+    -webkit-text-fill-color: #0F172A !important;
+}
+html body div.stFormSubmitButton button[kind="secondaryFormSubmit"] *,
+html body div.stFormSubmitButton button[data-testid="stBaseButton-secondaryFormSubmit"] * {
+    color: #0F172A !important;
+    -webkit-text-fill-color: #0F172A !important;
 }
 
 /* BLINDAJE MODO CLARO EN INPUTS, SELECTS, TEXTAREAS Y CALENDARIOS */
@@ -989,7 +1046,7 @@ div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row):hover {
     word-break: break-word;
 }
 .ucn-grid-lbl { display: none; }
-div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) div.stButton > button {
+div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) div.stButton button {
     min-height: 34px !important;
     height: auto !important;
     font-size: 12.5px !important;
@@ -997,7 +1054,7 @@ div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) div.stButton > button {
     white-space: nowrap !important;
     min-width: 88px !important;
 }
-div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) div.stButton > button p {
+div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) div.stButton button p {
     white-space: nowrap !important;
     overflow: visible !important;
     text-overflow: clip !important;
@@ -1125,6 +1182,9 @@ div[data-testid="stElementContainer"]:has(.ucn-nav-marker),
         gap: 0.35rem !important;
         background: #FFFFFF;
     }
+    div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) [data-testid="stMarkdownContainer"] {
+        margin-bottom: 0 !important;
+    }
     .ucn-grid-lbl {
         display: block;
         font-size: 10.5px;
@@ -1137,9 +1197,9 @@ div[data-testid="stElementContainer"]:has(.ucn-nav-marker),
 
     /* ---------- Controles táctiles ---------- */
     html body input, html body textarea { font-size: 16px !important; }
-    html body div.stButton > button,
-    html body div.stDownloadButton > button,
-    html body div.stFormSubmitButton > button {
+    html body div.stButton button,
+    html body div.stDownloadButton button,
+    html body div.stFormSubmitButton button {
         min-height: 46px !important;
         height: auto !important;
         padding: 6px 14px !important;
@@ -1183,14 +1243,15 @@ div[data-testid="stElementContainer"]:has(.ucn-nav-marker),
     html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) > §COL§:not(:has(.stButton)) {
         display: none !important;
     }
-    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) div.stButton > button {
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) div.stButton button {
         height: 54px !important;
         min-height: 54px !important;
-        padding: 2px 3px !important;
+        padding: 2px 0 !important;
         border-radius: 12px !important;
     }
-    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) div.stButton > button p {
-        font-size: 10.5px !important;
+    html body .stApp div[data-testid="stHorizontalBlock"]:has(.ucn-nav-marker) div.stButton button p {
+        font-size: 9.5px !important;
+        letter-spacing: -0.2px !important;
         line-height: 1.15 !important;
         white-space: normal !important;
         text-align: center !important;
@@ -1589,7 +1650,6 @@ def verificar_duplicado_o_cruce(
     if df_existente.empty:
         return None
 
-    par_norm = paralelo.strip().upper()
     activos = df_existente[
         (df_existente["rut_bd"] == rut_bd)
         & (df_existente["id_asignatura"] == int(id_asignatura))
@@ -1610,6 +1670,18 @@ def verificar_duplicado_o_cruce(
 def parsear_fecha_flexible(valor):
     """Fecha de Excel, número de serie o texto (dd/mm/aaaa, aaaa-mm-dd, ...) -> date. Ver py."""
     return parsear_fecha(valor)
+
+def _texto_excel(valor):
+    """Quita caracteres de control que Excel no admite (harían fallar la exportación)."""
+    return ILLEGAL_CHARACTERS_RE.sub("", valor) if isinstance(valor, str) else valor
+
+
+def _celda_csv(valor):
+    """Evita que Excel ejecute como fórmula un texto del CSV que empiece con =, +, - o @."""
+    if isinstance(valor, str) and valor.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + valor
+    return valor
+
 
 def generar_excel_institucional(df_datos: pd.DataFrame, titulo_hoja: str, subtitulo: str) -> bytes:
     wb = Workbook()
@@ -1640,7 +1712,7 @@ def generar_excel_institucional(df_datos: pd.DataFrame, titulo_hoja: str, subtit
     last_col_letter = get_column_letter(num_cols)
 
     ws.merge_cells(f"A1:{last_col_letter}1")
-    ws["A1"] = titulo_hoja
+    ws["A1"] = _texto_excel(titulo_hoja)
     ws["A1"].font = font_banner
     ws["A1"].fill = fill_banner
     ws["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
@@ -1650,7 +1722,7 @@ def generar_excel_institucional(df_datos: pd.DataFrame, titulo_hoja: str, subtit
         ws.cell(row=1, column=c).border = border_banner
 
     ws.merge_cells(f"A2:{last_col_letter}2")
-    ws["A2"] = subtitulo
+    ws["A2"] = _texto_excel(subtitulo)
     ws["A2"].font = font_sub
     ws["A2"].fill = fill_sub
     ws["A2"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
@@ -1679,7 +1751,10 @@ def generar_excel_institucional(df_datos: pd.DataFrame, titulo_hoja: str, subtit
         ws.row_dimensions[r_idx].height = 22
         row_fill = fill_zebra if row_offset % 2 == 0 else fill_white
         for col_idx, col_name in enumerate(df_datos.columns, start=1):
-            cell = ws.cell(row=r_idx, column=col_idx, value=row[col_name])
+            valor = _texto_excel(row[col_name])
+            cell = ws.cell(row=r_idx, column=col_idx, value=valor)
+            if isinstance(valor, str):
+                cell.data_type = "s"  # texto, aunque empiece con «=»
             cell.fill = row_fill
             cell.border = border_cell
             cell.font = font_bold if col_name == "Solicitud" else font_body
@@ -1877,6 +1952,12 @@ def _secretos_dict() -> dict:
 def correos_jefatura_por_carrera(carreras) -> list:
     """Correo de la Jefatura de cada carrera afectada (según CARRERA_POR_CORREO)."""
     inverso = {normalizar_texto_clave(v): k for k, v in CARRERA_POR_CORREO.items()}
+    try:  # el correo actualizado desde «Mi cuenta» reemplaza al de la lista fija
+        for f in supabase.table("dim_funcionario").select("*").eq("rol", "Jefatura de Carrera").execute().data or []:
+            if f.get("carrera") and f.get("email"):
+                inverso[normalizar_texto_clave(f["carrera"])] = f["email"]
+    except Exception:
+        pass
     return sorted({inverso[normalizar_texto_clave(c)] for c in carreras if normalizar_texto_clave(c) in inverso})
 
 def enviar_aviso_correo(asunto: str, lineas: list, carreras) -> tuple:
@@ -2296,6 +2377,124 @@ def cerrar_sesion():
         pass
     st.rerun()
 
+# ------------------------------------------------------------------------------
+# MI CUENTA (Secretaría y Jefatura): cambio de correo y contraseña
+# ------------------------------------------------------------------------------
+def _hash_bcrypt(clave: str):
+    """Hash compatible con crypt() de Supabase. None si la librería no está instalada."""
+    try:
+        import bcrypt
+    except ImportError:
+        return None
+    return bcrypt.hashpw(clave.encode("utf-8"), bcrypt.gensalt(prefix=b"2a")).decode("utf-8")
+
+def actualizar_cuenta(usuario: dict, correo_nuevo: str, clave_actual: str, clave_nueva: str) -> tuple:
+    """Guarda correo y/o contraseña y comprueba que se pueda iniciar sesión con ellos.
+    Si la comprobación falla, restaura los datos anteriores. Devuelve (ok, mensaje)."""
+    uid = usuario["id_funcionario"]
+
+    def puede_entrar(correo: str, clave: str) -> bool:
+        res = supabase.rpc(
+            "login_funcionario", {"p_email": correo, "p_rol": usuario["rol"], "p_contrasena": clave}
+        ).execute()
+        return any(str(f.get("id_funcionario")) == str(uid) for f in res.data or [])
+
+    def guardar(datos: dict):
+        supabase.table("dim_funcionario").update(datos).eq("id_funcionario", uid).execute()
+
+    previo = fila_funcionario(uid)
+    if not previo.get("contrasena"):
+        return False, "No se pudo leer tu cuenta en la base de datos. No se cambió nada."
+    try:
+        if not puede_entrar(previo["email"], clave_actual):
+            return False, "La contraseña actual no es correcta."
+    except Exception as exc:
+        return False, f"No se pudo verificar tu contraseña. {mensaje_error_bd(exc)}"
+
+    # Solo se guarda el hash bcrypt: nunca la contraseña en texto plano.
+    datos, anteriores = {"email": correo_nuevo}, {"email": previo["email"]}
+    if clave_nueva:
+        cifrada = _hash_bcrypt(clave_nueva)
+        if not cifrada:
+            return False, "No se puede cambiar la contraseña: falta instalar «bcrypt». No se cambió nada."
+        datos["contrasena"] = cifrada
+        anteriores["contrasena"] = previo["contrasena"]  # solo se restaura si se tocó
+    error = "La base de datos no aceptó el cambio."
+    try:
+        guardar(datos)
+        if puede_entrar(correo_nuevo, clave_nueva or clave_actual):
+            return True, "Tus datos se actualizaron. Úsalos en el próximo inicio de sesión."
+    except Exception as exc:
+        error = mensaje_error_bd(exc)
+    try:
+        guardar(anteriores)
+    except Exception:
+        return False, f"{error} Tampoco se pudieron restaurar los datos anteriores: avisa al administrador."
+    return False, f"{error} Se mantuvieron tus datos anteriores."
+
+def _contenido_mi_cuenta():
+    usuario = st.session_state.usuario
+    fila = fila_funcionario(usuario["id_funcionario"])
+    correo_actual = str(fila.get("email") or usuario.get("email", "")).strip().lower()
+    # Sin la columna «carrera», la Jefatura se identifica por su correo: cambiarlo le quitaría el acceso
+    correo_fijo = usuario["rol"] == "Jefatura de Carrera" and not fila.get("carrera")
+
+    st.markdown(
+        f'<div class="ucn-soft-box" style="margin-bottom:10px;"><div class="ucn-soft-box-title">'
+        f'{esc(usuario.get("nombre_funcionario", ""))}</div>'
+        f'<div class="ucn-soft-box-sub">{esc(usuario["rol"])}</div></div>',
+        unsafe_allow_html=True,
+    )
+    with st.form("form_mi_cuenta", border=False):
+        correo = st.text_input("Correo institucional", value=correo_actual, disabled=correo_fijo, key="cta_correo")
+        if correo_fijo:
+            st.caption("El correo de Jefatura se podrá editar cuando se ejecute migracion_mi_cuenta.sql en Supabase.")
+        actual = st.text_input("Contraseña actual", type="password", key="cta_actual")
+        nueva = st.text_input("Nueva contraseña", type="password", key="cta_nueva",
+                              placeholder="Déjala vacía para no cambiarla")
+        repetida = st.text_input("Repite la nueva contraseña", type="password", key="cta_repetida")
+        c1, c2 = st.columns(2, gap="small")
+        guardar = c1.form_submit_button("Guardar cambios", type="primary", use_container_width=True)
+        cancelar = c2.form_submit_button("Cancelar", use_container_width=True)
+
+    if cancelar:
+        st.rerun()
+    if not guardar:
+        return
+
+    correo = correo_actual if correo_fijo else correo.strip().lower()
+    error = None
+    if not validar_email(correo):
+        error = "Ingresa un correo válido."
+    elif not actual:
+        error = "Ingresa tu contraseña actual para confirmar los cambios."
+    elif nueva and len(nueva) < 6:
+        error = "La nueva contraseña debe tener al menos 6 caracteres."
+    elif nueva and len(nueva.encode("utf-8")) > 72:
+        error = "La nueva contraseña es demasiado larga (máximo 72 caracteres)."
+    elif nueva != repetida:
+        error = "Las contraseñas nuevas no coinciden."
+    elif correo == correo_actual and not nueva:
+        error = "No hay cambios que guardar."
+
+    if not error:
+        ok, mensaje = actualizar_cuenta(usuario, correo, actual, nueva)
+        if ok:
+            st.session_state.usuario["email"] = correo
+            if fila.get("carrera"):
+                st.session_state.usuario["carrera"] = fila["carrera"]
+            st.session_state["msg_cuenta"] = mensaje
+            st.rerun()
+        error = mensaje
+    st.markdown(f'<div class="ucn-strip-err">{esc(error)}</div>', unsafe_allow_html=True)
+
+def abrir_mi_cuenta():
+    decorador = getattr(st, "dialog", None) or getattr(st, "experimental_dialog", None)
+    if decorador:
+        decorador("Mi cuenta")(_contenido_mi_cuenta)()
+    else:  # Streamlit muy antiguo: sin ventanas emergentes
+        _contenido_mi_cuenta()
+
 def render_topbar(boton_izq_texto="Inicio"):
     user = st.session_state.usuario
     rol = user["rol"]
@@ -2325,7 +2524,7 @@ def render_topbar(boton_izq_texto="Inicio"):
                 cerrar_sesion()
         return
 
-    col_brand, col_nav1, col_nav2 = st.columns([7.2, 1.3, 1.5], vertical_alignment="center")
+    col_brand, col_nav1, col_cuenta, col_nav2 = st.columns([6.1, 1.2, 1.3, 1.5], vertical_alignment="center")
     with col_brand:
         st.markdown(
             f"""
@@ -2345,9 +2544,18 @@ def render_topbar(boton_izq_texto="Inicio"):
             st.session_state.reporte_listo = False
             st.session_state.pagina = "Inicio"
             st.rerun()
+    with col_cuenta:
+        abrir_cuenta = st.button("Mi cuenta", key="nav_top_cuenta", type="secondary", use_container_width=True)
     with col_nav2:
         if st.button("Cerrar sesión", key="nav_top_logout", type="secondary", use_container_width=True):
             cerrar_sesion()
+    if abrir_cuenta:
+        for k in ("cta_correo", "cta_actual", "cta_nueva", "cta_repetida"):
+            st.session_state.pop(k, None)  # la ventana siempre abre limpia
+        abrir_mi_cuenta()
+    aviso_cuenta = st.session_state.pop("msg_cuenta", None)
+    if aviso_cuenta:
+        st.markdown(f'<div class="ucn-strip-ok">{esc(aviso_cuenta)}</div>', unsafe_allow_html=True)
 
 def render_banner(titulo: str, subtitulo: str, tag: str = "Gestión de Inasistencias"):
     st.markdown(
@@ -2499,8 +2707,16 @@ def _asignaturas_para_solicitud():
         return []
 
 def _fecha_corta(iso) -> str:
+    texto = str(iso or "")
     try:
-        return datetime.strptime(str(iso)[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+        momento = datetime.fromisoformat(texto.replace("Z", "+00:00"))
+        if momento.tzinfo:
+            momento = momento.astimezone(TZ_CHILE)
+        return momento.strftime("%d/%m/%Y")
+    except Exception:
+        pass
+    try:
+        return datetime.strptime(texto[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
     except Exception:
         return ""
 
@@ -2638,7 +2854,6 @@ def _login_google_autorizado(correo_g: str):
         """,
         unsafe_allow_html=True,
     )
-    ingresar = True
 
     # Revalida en el momento de entrar (defensa en profundidad)
     correo_g, estado_g = usuario_google_actual()
@@ -2682,7 +2897,7 @@ def _login_google_autorizado(correo_g: str):
             "email": correo_g,
         }
         if perfil == "Jefatura de Carrera":
-            carrera = CARRERA_GOOGLE_PRUEBA.get(correo_g)
+            carrera = user.get("carrera") or CARRERA_GOOGLE_PRUEBA.get(correo_g)
             if not carrera:
                 st.markdown('<div class="ucn-strip-err">Tu cuenta de Jefatura no tiene una carrera asignada.</div>', unsafe_allow_html=True)
                 return
@@ -2916,6 +3131,9 @@ def render_login():
                         ph_err.markdown('<div class="ucn-strip-err">Usuario o contraseña incorrectos.</div>', unsafe_allow_html=True)
                         return
                     user = res.data[0]
+                    if user["rol"] == "Jefatura de Carrera":
+                        # La carrera guardada en la base tiene prioridad: permite cambiar el correo sin perderla
+                        user["carrera"] = user.get("carrera") or fila_funcionario(user["id_funcionario"]).get("carrera")
                     if user["rol"] == "Jefatura de Carrera" and not carrera_del_usuario(user):
                         ph_err.markdown('<div class="ucn-strip-err">Tu cuenta de Jefatura no tiene una carrera asignada. '
                                     'Pide al administrador que la agregue.</div>', unsafe_allow_html=True)
@@ -2926,6 +3144,8 @@ def render_login():
                         "rol": user["rol"],
                         "email": user["email"],
                     }
+                    if user.get("carrera"):
+                        st.session_state.usuario["carrera"] = user["carrera"]
                     st.session_state.pagina = "Inicio"
                     st.rerun()
 
@@ -3037,7 +3257,7 @@ def render_portal_docente():
 
     n_reg = len(df_fil)
     n_est = df_fil["rut_bd"].nunique() if not df_fil.empty else 0
-    hace_una_semana = date.today() - timedelta(days=6)  # hoy y los 6 días anteriores
+    hace_una_semana = hoy_chile() - timedelta(days=6)  # hoy y los 6 días anteriores
     n_nuevas = sum(isinstance(f, date) and pd.notna(f) and f >= hace_una_semana
                    for f in df_fil["fecha_resolucion"]) if not df_fil.empty else 0
 
@@ -3116,7 +3336,7 @@ def render_portal_docente():
     xlsx_bytes = generar_excel_institucional(
         df_export,
         f"NÓMINA DE INASISTENCIAS JUSTIFICADAS · {user['nombre_funcionario'].upper()} ({per_sel})",
-        f"Descargado el {date.today().strftime('%d/%m/%Y')} · Solo solicitudes aceptadas por Jefatura de Carrera",
+        f"Descargado el {hoy_chile().strftime('%d/%m/%Y')} · Solo solicitudes aceptadas por Jefatura de Carrera",
     )
 
     d1, _ = st.columns([2.8, 7.2])
@@ -3458,9 +3678,9 @@ def render_registrar_solicitud():
 
         d1, d2, d3, d4 = st.columns([1.0, 1.0, 1.25, 1.05], gap="small", vertical_alignment="bottom")
         with d1:
-            f_inicio = st.date_input("Fecha de inicio", value=date.today(), format="DD/MM/YYYY")
+            f_inicio = st.date_input("Fecha de inicio", value=hoy_chile(), format="DD/MM/YYYY")
         with d2:
-            f_termino = st.date_input("Fecha de término", value=date.today(), format="DD/MM/YYYY")
+            f_termino = st.date_input("Fecha de término", value=hoy_chile(), format="DD/MM/YYYY")
         with d3:
             docente_input = st.text_input(
                 "Docente del paralelo",
@@ -3571,11 +3791,9 @@ def render_registrar_solicitud():
             unsafe_allow_html=True,
         )
 
-        m1, m2, m3 = st.columns([1.0, 1.0, 1.5], gap="medium")
+        m1, m3 = st.columns([1.0, 2.5], gap="medium")
         with m1:
-            fecha_entrega = st.date_input("Fecha de entrega", value=date.today(), format="DD/MM/YYYY")
-        with m2:
-            fecha_recepcion = st.date_input("Fecha de recepción", value=date.today(), format="DD/MM/YYYY")
+            fecha_entrega = st.date_input("Fecha de entrega", value=hoy_chile(), format="DD/MM/YYYY")
         with m3:
             tipo_doc = st.text_input("Tipo de documento", placeholder="Ej.: Certificado médico")
 
@@ -3638,14 +3856,10 @@ def render_registrar_solicitud():
                                "Pulsa «+ Agregar asignatura» o borra el paralelo antes de guardar.")
         if not rut_raw_val.strip() or not validar_rut_chileno(rut_formateado):
             errores.append("Ingresa un RUT válido (revisa el número y el dígito verificador).")
-        if fecha_entrega > date.today():
+        if fecha_entrega > hoy_chile():
             errores.append("La fecha de entrega no puede ser futura.")
         if any(fecha_entrega < d["fecha_inicio"] for d in detalles_a_guardar):
             errores.append("La fecha de entrega no puede ser anterior al inicio de la inasistencia.")
-        if fecha_recepcion > date.today():
-            errores.append("La fecha de recepción no puede ser futura.")
-        if fecha_recepcion < fecha_entrega:
-            errores.append("La fecha de recepción no puede ser anterior a la fecha de entrega.")
         if not nombre_est_input.strip():
             errores.append("Ingresa el nombre completo del estudiante.")
         if f_termino < f_inicio and not st.session_state.detalles_pendientes:
@@ -3694,7 +3908,7 @@ def render_registrar_solicitud():
                 "rut": rut_bd,
                 "nombre_estudiante": nombre_est_input.strip(),
                 "nombre_carrera": carrera_sel,
-                "anio_ingreso": est_previo["anio_ingreso"] if est_previo else date.today().year,
+                "anio_ingreso": est_previo["anio_ingreso"] if est_previo else hoy_chile().year,
                 "estado_matricula": est_previo["estado_matricula"] if est_previo else "Alumno Regular",
             }
             datos_est["email"] = email_est_limpio
@@ -3732,7 +3946,7 @@ def render_registrar_solicitud():
                     "cantidad_documentos_adjuntos": len(archivos_respaldo),
                     "tipo_documento": tipo_doc.strip(),
                     "nombre_archivo": nombres_archivos,
-                    "observacion_revision": f"Solicitud recibida ({fecha_recepcion.strftime('%d/%m/%Y')}).",
+                    "observacion_revision": f"Solicitud recibida ({fecha_entrega.strftime('%d/%m/%Y')}).",
                 }
             )
 
@@ -3852,7 +4066,7 @@ def render_editor_solicitud(numero: int, df: pd.DataFrame, respaldos_map: dict, 
             tipo = t1.text_input("Tipo de documento", value=primera["tipo_documento"], key=f"ed_tipo_{numero}")
             f_ent = t2.date_input(
                 "Fecha de entrega",
-                value=primera["fecha_ingreso"] or date.today(),
+                value=primera["fecha_ingreso"] or hoy_chile(),
                 format="DD/MM/YYYY",
                 key=f"ed_fent_{numero}",
             )
@@ -3879,7 +4093,7 @@ def render_editor_solicitud(numero: int, df: pd.DataFrame, respaldos_map: dict, 
                 errores.append("Ingresa el correo del estudiante (es obligatorio).")
             elif not validar_email(correo_l):
                 errores.append("El correo del estudiante no es válido.")
-            if f_ent > date.today():
+            if f_ent > hoy_chile():
                 errores.append("La fecha de entrega no puede ser futura.")
             if any(f_ent < fi for _, _, fi, _ in cambios):
                 errores.append("La fecha de entrega no puede ser anterior al inicio de la inasistencia.")
@@ -4075,17 +4289,18 @@ def orden_solicitudes(df_fil: pd.DataFrame, urgencia: bool) -> list:
     return [int(n) for n in pend["numero_solicitud"]] + [int(n) for n in resto["numero_solicitud"]]
 
 
-def render_filtros_rapidos() -> tuple:
+def render_filtros_rapidos(compacto: bool = False) -> tuple:
     """Dos botones independientes (se activan y desactivan). Devuelve (urgencia, solo_periodo_actual)."""
     act_u = bool(st.session_state.filtro_urgencia)
     act_p = bool(st.session_state.filtro_periodo_actual)
-    b1, b2, _ = st.columns([2.3, 2.6, 5.1], gap="small")
-    if b1.button("⏳ Más urgentes primero", type="primary" if act_u else "secondary",
+    # En la columna angosta de Jefatura los dos filtros ocupan todo el ancho disponible
+    b1, b2 = st.columns(2, gap="small") if compacto else st.columns([2.3, 2.6, 5.1], gap="small")[:2]
+    if b1.button("Más urgentes primero", type="primary" if act_u else "secondary",
                  use_container_width=True, key="btn_f_urgencia",
                  help="Muestra arriba las solicitudes que llevan más tiempo sin resolverse."):
         st.session_state.filtro_urgencia = not act_u
         st.rerun()
-    if b2.button(f"📅 Solo período actual ({periodo_vigente_actual()})", type="primary" if act_p else "secondary",
+    if b2.button(f"Solo período actual ({periodo_vigente_actual().replace('-', chr(0x2011))})", type="primary" if act_p else "secondary",
                  use_container_width=True, key="btn_f_periodo",
                  help="Muestra únicamente las solicitudes del período vigente."):
         st.session_state.filtro_periodo_actual = not act_p
@@ -4191,7 +4406,6 @@ def render_consultar_revisar():
 
             for _, r in df_fil.iterrows():
                 num = int(r["numero_solicitud"])
-                f_ent = r["fecha_ingreso"].strftime("%d/%m/%Y") if r["fecha_ingreso"] else ""
                 rango = formatear_rango_inasistencia(r["fecha_inicio_ausencia"], r["fecha_termino_ausencia"])
                 cols = st.columns(anchos, gap="small", vertical_alignment="center")
                 _celda_grid(cols[0], "Solicitud", f"<span class='ucn-sol-id'>#{esc(num)}</span>",
@@ -4250,7 +4464,7 @@ def render_consultar_revisar():
             st.session_state.filtro_revision_estado = est_q
             st.rerun()
 
-        urg, solo_act = render_filtros_rapidos()
+        urg, solo_act = render_filtros_rapidos(compacto=True)
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
 
         df_fil = df.copy()
@@ -4310,7 +4524,6 @@ def render_consultar_revisar():
 
         filas_html = []
         for _, r in resumen_sol.iterrows():
-            f_ent = r["Entrega"].strftime("%d/%m/%Y") if r["Entrega"] else ""
             row_cls = ' class="ucn-row-selected"' if r["numero_solicitud"] == sol_sel else ""
             n_ant = len(respaldos_map.get(int(r["numero_solicitud"]), []))
             filas_html.append(
@@ -4414,12 +4627,19 @@ setInterval(() => {
                 )
                 render_respaldo(r_resp["ruta_archivo"], detalle)
 
+            # Solo una solicitud ya resuelta muestra su motivo en el campo. En las demás, la nota
+            # existente (ingreso o pedido de antecedentes) se muestra aparte y el campo parte vacío.
+            nota_previa = str(primera["observacion_revision"] or "").strip()
+            resuelta = primera["estado"] in ("Aceptado", "Rechazado")
+            if nota_previa and not resuelta:
+                st.caption(f"Nota anterior: {nota_previa}")
+
             observacion = st.text_area(
                 "Observación de la revisión",
-                value=primera["observacion_revision"],
+                value=nota_previa if resuelta else "",
                 placeholder="Obligatoria al rechazar o solicitar nuevos antecedentes.",
                 height=85,
-                key=f"obs_rev_{sol_sel}",
+                key=f"obs_rev_{sol_sel}_{st.session_state.get(f'obs_n_{sol_sel}', 0)}",
             )
 
             b1, b2, b3 = st.columns([1.0, 1.0, 1.55], gap="small")
@@ -4432,7 +4652,10 @@ setInterval(() => {
                 accion = "En proceso"
 
             if accion:
-                if accion in ("Rechazado", "En proceso") and not observacion.strip():
+                motivo = observacion.strip()
+                if resuelta and accion != primera["estado"] and motivo == nota_previa:
+                    motivo = ""  # el motivo de la decisión anterior no justifica la nueva
+                if accion in ("Rechazado", "En proceso") and not motivo:
                     st.markdown('<div class="ucn-strip-err">Describe el motivo de la decisión.</div>', unsafe_allow_html=True)
                 elif accion == "Aceptado" and not lista_resp and int(sol_sel) not in solicitudes_fisicas(df):
                     st.markdown('<div class="ucn-strip-err">No se puede aceptar: la solicitud no tiene archivos adjuntos '
@@ -4448,7 +4671,7 @@ setInterval(() => {
                     st.markdown(f'<div class="ucn-strip-err">No se puede aceptar: esta inasistencia ya está aceptada '
                                 f'en la Solicitud #{choques[0]}.</div>', unsafe_allow_html=True)
                 else:
-                    hoy = date.today()
+                    hoy = hoy_chile()
                     id_fecha_res = None
                     dias_tram = None
 
@@ -4457,7 +4680,7 @@ setInterval(() => {
                         f_ing = primera["fecha_ingreso"]
                         dias_tram = max(0, (hoy - f_ing).days) if f_ing else 0
 
-                    obs_final = observacion.strip() or "Antecedentes revisados: justifican el período solicitado."
+                    obs_final = motivo or "Antecedentes revisados: justifican el período solicitado."
 
                     supabase.table("hechos_justificacion").update(
                         {
@@ -4484,7 +4707,7 @@ setInterval(() => {
                             "y necesita antecedentes adicionales para poder resolverla.",
                             "",
                             "Detalle de lo solicitado por Jefatura:",
-                            observacion.strip(),
+                            motivo,
                             "",
                             "Asignaturas incluidas en la solicitud:",
                             *asignaturas_txt,
@@ -4497,7 +4720,7 @@ setInterval(() => {
                         lineas_est = [
                             f"Estudiante: {primera['nombre_estudiante']}",
                             f"Solicitud #{sol_sel}",
-                            f"Estado: Aceptada ✓",
+                            "Estado: Aceptada ✓",
                             f"Carrera: {primera.get('nombre_carrera', '')}",
                             f"Período: {primera.get('periodo', '')}",
                             f"Motivo: {obs_final}",
@@ -4507,10 +4730,10 @@ setInterval(() => {
                         lineas_est = [
                             f"Estudiante: {primera['nombre_estudiante']}",
                             f"Solicitud #{sol_sel}",
-                            f"Estado: Rechazada ✗",
+                            "Estado: Rechazada ✗",
                             f"Carrera: {primera.get('nombre_carrera', '')}",
                             f"Período: {primera.get('periodo', '')}",
-                            f"Motivo: {observacion.strip()}",
+                            f"Motivo: {motivo}",
                         ]
                     ok_est, msg_est = enviar_notificacion_estudiante(email_est, asunto_est, lineas_est)
                     estado_msg = (
@@ -4521,6 +4744,8 @@ setInterval(() => {
                     st.session_state["aviso_correo_estudiante"] = {
                         "ok": ok_est, "mensaje": msg_est, "numero": int(sol_sel), "estado_msg": estado_msg,
                     }
+                    # Otra clave de widget: tras guardar, el campo vuelve a partir limpio
+                    st.session_state[f"obs_n_{sol_sel}"] = st.session_state.get(f"obs_n_{sol_sel}", 0) + 1
 
                     st.rerun()
 
@@ -4641,7 +4866,7 @@ def limpiar_celda(valor):
     if isinstance(valor, numbers.Real) and not isinstance(valor, bool) and pd.isna(valor):
         return None
     if isinstance(valor, str):
-        t = valor.replace("\xa0", " ").replace("​", "")
+        t = valor.replace("\xa0", " ").replace("\u200b", "")
         t = re.sub(r"\s+", " ", t).strip()
         if t == "" or t.lower() in ERRORES_FORMULA:
             return None
@@ -5386,7 +5611,7 @@ def render_cargar_planilla():
 
         if f_entrega is None:
             errores_fila.append("Fecha Entrega inválida")
-        elif f_entrega > date.today():
+        elif f_entrega > hoy_chile():
             errores_fila.append("Fecha Entrega futura")
         if f_entrega is not None and f_ini is not None and f_entrega < f_ini:
             errores_fila.append("Fecha Entrega anterior a la inasistencia")
@@ -5433,8 +5658,8 @@ def render_cargar_planilla():
         if not errores_fila:
             val_txt = "Válida"
         elif es_dup:
-            val_txt = "Duplicada (se ignora): " + "; ".join(errores_fila)
-            n_dup += 1
+            n_dup += 1  # duplicada: se ignora y no aparece en la vista previa
+            continue
         else:
             val_txt = "Error: " + "; ".join(errores_fila)
         vista_previa.append(
@@ -5483,6 +5708,8 @@ def render_cargar_planilla():
     with st.container(border=True, key="vista_previa"):
         for col, titulo in zip(st.columns(anchos, gap="small"), titulos):
             col.markdown(f"**{titulo}**")
+        if not vista_previa:
+            st.caption("No hay filas nuevas para mostrar: todos los registros de la planilla están duplicados.")
         for f in vista_previa:
             item = next(validas) if f[9] == "Válida" else None
             cols = st.columns(anchos, gap="small", vertical_alignment="center")
@@ -5517,7 +5744,7 @@ def render_cargar_planilla():
     if es_auto and n_val == 0:
         st.markdown(
             f'<div class="ucn-strip-info">Carga automática: la planilla no tiene filas nuevas válidas '
-            f'({n_dup} duplicado(s) ignorado(s), {n_err - n_dup} fila(s) con error).</div>',
+            f'({n_dup} duplicado(s) ignorado(s), {n_err} fila(s) con error).</div>',
             unsafe_allow_html=True,
         )
         st.session_state["gs_fuente"] = None  # nada que confirmar: no bloquear la próxima carga automática
@@ -5537,7 +5764,7 @@ def render_cargar_planilla():
                         "rut": item["rut_estudiante"],
                         "nombre_estudiante": item["nombre_estudiante"],
                         "nombre_carrera": item["carrera"],
-                        "anio_ingreso": date.today().year,
+                        "anio_ingreso": hoy_chile().year,
                         "estado_matricula": "Alumno Regular",
                         "email": item["email"],
                     },
@@ -5559,7 +5786,10 @@ def render_cargar_planilla():
 
             clave_g = (item["rut_estudiante"], item["fecha_entrega"].isoformat())
             if clave_g not in mapa_sol:
-                mapa_sol[clave_g] = obtener_siguiente_numero_solicitud()
+                nuevo_num = obtener_siguiente_numero_solicitud()
+                while nuevo_num in mapa_sol.values():  # sin la secuencia en la BD, «máximo + 1» se repite
+                    nuevo_num += 1
+                mapa_sol[clave_g] = nuevo_num
             num_sol = mapa_sol[clave_g]
 
             id_f_ing = asegurar_fecha_en_dim_tiempo(item["fecha_entrega"])
@@ -5631,7 +5861,7 @@ def render_cargar_planilla():
             "periodo": periodo_sel,
             "validas": n_val,
             "duplicados": n_dup,
-            "errores": n_err - n_dup,
+            "errores": n_err,
             "docentes_nuevos": [d["nombre_docente"] for d in docentes[n_docentes_antes:]],
         }
         st.rerun()
@@ -5769,9 +5999,9 @@ def render_generar_reporte():
     xlsx_bytes = generar_excel_institucional(
         df_export,
         f"REPORTE DE INASISTENCIAS · ECIEM UCN (PERÍODO {periodo_sel})",
-        f"Carrera: {carrera_usuario or 'Todas'}   |   Estado: {estado_sel}   |   Generado el {date.today().strftime('%d/%m/%Y')}",
+        f"Carrera: {carrera_usuario or 'Todas'}   |   Estado: {estado_sel}   |   Generado el {hoy_chile().strftime('%d/%m/%Y')}",
     )
-    csv_bytes = df_export.to_csv(index=False, sep=";").encode("utf-8-sig")
+    csv_bytes = df_export.map(_celda_csv).to_csv(index=False, sep=";").encode("utf-8-sig")
 
     if not st.session_state.reporte_listo:
         b1, _ = st.columns([2.2, 7.8])
@@ -5923,11 +6153,11 @@ def render_gestion_docentes():
         pendiente = st.session_state.get("docentes_masivo_pend")  # True = activar, False = desactivar
         if pendiente is None:
             ma1, ma2, ma3 = st.columns([1.6, 1.6, 4.0], gap="small", vertical_alignment="center")
-            if ma1.button(f"✓ Activar todos ({n_inact})", type="secondary", use_container_width=True,
+            if ma1.button(f"Activar todos ({n_inact})", type="secondary", use_container_width=True,
                           key="doc_activar_todos", disabled=n_inact == 0):
                 st.session_state["docentes_masivo_pend"] = True
                 st.rerun()
-            if ma2.button(f"✗ Desactivar todos ({n_act})", type="secondary", use_container_width=True,
+            if ma2.button(f"Desactivar todos ({n_act})", type="secondary", use_container_width=True,
                           key="doc_desactivar_todos", disabled=n_act == 0):
                 st.session_state["docentes_masivo_pend"] = False
                 st.rerun()
@@ -6094,7 +6324,6 @@ def render_gestion_docentes():
                     key=f"edit_asig_add_{ed_id}",
                 )
             else:
-                asig_agregar = []
                 st.caption("Todas las asignaturas ya están asociadas.")
 
             ecb1, ecb2, ecb3, _ = st.columns([1.5, 1.5, 1.5, 7], gap="small")
@@ -6450,8 +6679,8 @@ GUIA_PAGINAS = {
     "Gestionar docentes": [
         ("@.doc-card", "Tarjetas", "Cada cuadro es un docente. Tócalo para abrir su ficha. En gris están los inactivos o pendientes."),
         ("@.doc-foto", "Foto", "Se busca a partir de su correo o cuenta de Google. Si no hay ninguna, verás sus iniciales."),
-        ("✓ Activar todos", "Activar", "Devuelve el acceso a todas las cuentas con datos completos."),
-        ("✗ Desactivar todos", "Desactivar", "Quita el acceso a todos, por ejemplo al cerrar el período."),
+        ("Activar todos", "Activar", "Devuelve el acceso a todas las cuentas con datos completos."),
+        ("Desactivar todos", "Desactivar", "Quita el acceso a todos, por ejemplo al cerrar el período."),
         ("@.ucn-luna", "Modo noche", "Con la luna oscureces la pantalla; con el sol vuelves al modo día."),
     ],
     "Ficha docente": [
@@ -6512,9 +6741,11 @@ if (!D.getElementById('ucn-noche-css')) {
 }
 const luna = crear('button', btnCss + 'position:fixed;right:96px;bottom:72px;z-index:999990;width:46px;height:46px;padding:0;border-radius:50%;font-size:22px;transition:transform .2s ease, background .3s ease;box-shadow:0 4px 12px rgba(0,0,0,.25);');
 luna.className = 'ucnin ucn-luna';
+const ICONO_LUNA = '<svg viewBox="0 0 24 24" width="22" height="22" fill="#E6B800" style="display:block;margin:auto"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.500 10.500z"/></svg>';
+const ICONO_SOL = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#002D72" stroke-width="2" stroke-linecap="round" style="display:block;margin:auto"><circle cx="12" cy="12" r="4.200"/><path d="M12 2v2.500M12 19.500V22M2 12h2.500M19.500 12H22M4.900 4.900l1.800 1.800M17.300 17.300l1.800 1.800M19.100 4.900l-1.800 1.800M6.700 17.300l-1.800 1.800"/></svg>';
 function modoNoche(activo) {
   D.documentElement.classList.toggle('ucn-noche', activo);
-  luna.textContent = activo ? '☀️' : '🌙';
+  luna.innerHTML = activo ? ICONO_SOL : ICONO_LUNA;
   luna.title = activo ? 'Cambiar a modo día' : 'Cambiar a modo noche';
   luna.setAttribute('aria-label', luna.title);
   luna.style.background = activo ? '#87CEEB' : '#000';
