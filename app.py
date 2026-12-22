@@ -5526,19 +5526,18 @@ def render_generar_reporte():
 # PANTALLA 07: GESTIÓN DE DOCENTES (SECRETARÍA)
 # ==============================================================================
 CSS_DOCENTES = """<style>
-[class*="st-key-doccard_"] { position:relative; }
+[class*="st-key-doccard_"] { transition:transform .2s ease; }
+[class*="st-key-doccard_"]:hover { transform:translateY(-6px); }
 .doc-card { background:#fff; border:1px solid #DCE3EE; border-bottom:4px solid #003A70; border-radius:14px;
-  padding:18px 12px 14px; text-align:center; height:218px; overflow:hidden; }
+  padding:18px 12px 14px; text-align:center; height:218px; overflow:hidden; cursor:pointer;
+  transition:box-shadow .2s ease, border-color .2s ease; }
 .doc-card.off { background:#F1F3F6; border-bottom-color:#A8B0BC; }
 .doc-card.pend { border-bottom-color:#E6B800; }
-[class*="st-key-doccard_"]:hover .doc-card, [class*="st-key-doccard_"]:has(button:focus-visible) .doc-card {
-  border-color:#003A70; background:#EEF4FC; }
-[class*="st-key-doccard_"] [data-testid="stElementContainer"]:has(button) {
-  position:absolute; inset:0; width:100% !important; height:100% !important; z-index:2; }
-[class*="st-key-doccard_"] [data-testid="stButton"], [class*="st-key-doccard_"] button {
-  width:100% !important; height:100% !important; }
-[class*="st-key-doccard_"] button { opacity:0; cursor:pointer; }
-.doc-foto { position:relative; width:84px; height:84px; margin:0 auto 10px; border-radius:50%; overflow:hidden;
+[class*="st-key-doccard_"]:hover .doc-card { border-color:#E87722; box-shadow:0 12px 24px rgba(0,45,114,.18); }
+[class*="st-key-doccard_"]:hover .doc-foto { transform:scale(1.1); }
+@media (prefers-reduced-motion: reduce) {
+  [class*="st-key-doccard_"], .doc-card, .doc-foto { transition:none !important; transform:none !important; } }
+.doc-foto { transition:transform .2s ease; position:relative; width:84px; height:84px; margin:0 auto 10px; border-radius:50%; overflow:hidden;
   background:#003A70; color:#fff; font-size:28px; font-weight:700; line-height:84px; text-align:center; }
 .doc-foto span { position:absolute; inset:0; background-size:cover; background-position:center; }
 .doc-foto.off { filter:grayscale(1); opacity:.65; }
@@ -5546,6 +5545,19 @@ CSS_DOCENTES = """<style>
 .doc-sub { font-size:12px; color:#5B6676; margin-top:4px; overflow-wrap:anywhere; }
 .doc-estado { font-size:12px; font-weight:600; margin-top:8px; color:#003A70; }
 </style>"""
+
+
+# Hace que tocar la tarjeta equivalga a pulsar su botón «Ver ficha»
+_CLIC_TARJETAS_JS = """<script>
+setInterval(() => {
+  window.parent.document.querySelectorAll('.doc-card').forEach(card => {
+    card.onclick = () => {
+      const b = card.closest('[class*="st-key-doccard_"]')?.querySelector('button');
+      if (b) b.click();
+    };
+  });
+}, 300);
+</script>"""
 
 
 def estado_docente(d: dict) -> tuple:
@@ -5590,6 +5602,7 @@ def render_gestion_docentes():
     render_eciem_nav_pills(total_sol, en_proc)
 
     st.markdown(CSS_DOCENTES, unsafe_allow_html=True)
+    components.html(_CLIC_TARJETAS_JS, height=0)
     ver_id = st.session_state.get("doc_ver")
     doc_sel = next((d for d in docentes if int(d["id_docente"]) == ver_id), None)
 
@@ -5672,7 +5685,7 @@ def render_gestion_docentes():
                         f'<div class="doc-estado">{texto}</div></div>',
                         unsafe_allow_html=True,
                     )
-                    if st.button(f"Ver ficha de {d['nombre_docente']}", key=f"ver_doc_{did}"):
+                    if st.button("Ver ficha", key=f"ver_doc_{did}", use_container_width=True):
                         st.session_state["doc_ver"] = did
                         st.session_state["edit_doc_id"] = None
                         st.rerun()
@@ -6142,7 +6155,13 @@ GUIA_PAGINAS = {
         ("Descargar Excel", "Descargar", "Elige los filtros y descarga tu reporte."),
     ],
     "Gestionar docentes": [
-        ("Activar todos", "Cuentas docentes", "Aquí administras quién puede ingresar."),
+        ("@.doc-card", "Tarjetas", "Cada tarjeta es un docente. Tócala para ver su ficha. En gris están los inactivos o pendientes."),
+        ("✓ Activar todos", "Activar", "Devuelve el acceso a todas las cuentas con datos completos."),
+        ("✗ Desactivar todos", "Desactivar", "Quita el acceso a todos, por ejemplo al cerrar el período."),
+    ],
+    "Ficha docente": [
+        ("Editar cuenta", "Editar", "Cambia nombre, correo, contraseña, estado y asignaturas. No olvides guardar los cambios."),
+        ("Volver a docentes", "Volver", "Regresa a las tarjetas de todos los docentes."),
     ],
     "Solicitudes de acceso": [
         ("Resolución", "Accesos", "Autoriza o rechaza a los docentes que piden acceso."),
@@ -6151,6 +6170,19 @@ GUIA_PAGINAS = {
         ("Todos mis cursos", "Tus cursos", "Filtra las inasistencias por curso."),
         ("Descargar mi nómina", "Nómina", "Descarga tu nómina en Excel."),
     ],
+}
+
+GUIA_INTRO = {
+    "Inicio": "Este es tu punto de partida. Desde aquí entras a cada tarea de Gestión de Inasistencias.",
+    "Registrar solicitud": "Aquí se ingresa una justificación paso a paso: estudiante, fechas, asignaturas y respaldos.",
+    "Consultar solicitudes": "Aquí encuentras solicitudes ya ingresadas y revisas en qué estado están.",
+    "Consultar y revisar": "Aquí buscas solicitudes y resuelves las que esperan una decisión.",
+    "Cargar planilla": "Aquí ingresas muchas solicitudes a la vez usando la plantilla.",
+    "Generar reporte": "Aquí eliges qué información quieres y la descargas en Excel.",
+    "Gestionar docentes": "Aquí administras las cuentas docentes y sus asignaturas.",
+    "Ficha docente": "Estos son los datos del docente y las asignaturas que dicta.",
+    "Solicitudes de acceso": "Aquí decides quién de los docentes que piden acceso puede entrar.",
+    "Docente": "Aquí revisas las inasistencias de tus cursos y descargas tu nómina.",
 }
 
 _GUIA_JS = r"""
@@ -6208,7 +6240,8 @@ function pintar() {
   const txt = crear('div', '', fila);
   crear('div', 'font-weight:700;color:#003A70;margin-bottom:4px;', txt).textContent = p.t;
   crear('div', 'color:#334155;', txt).textContent = p.d;
-  crear('div', 'color:#94A3B8;font-size:11px;margin-top:6px;', txt).textContent = (i + 1) + ' de ' + C.pasos.length;
+  const barra = crear('div', 'display:flex;gap:5px;margin-top:10px;', txt);
+  C.pasos.forEach((_, n) => crear('span', 'height:6px;border-radius:3px;width:' + (n === i ? '18px;background:#E87722;' : '6px;background:#CBD5E1;'), barra));
   const pie = crear('div', 'display:flex;gap:8px;margin-top:12px;justify-content:flex-end;', caja);
   function boton(texto, fn, lleno) {
     const b = crear('button', btnCss + (lleno ? 'background:#003A70;color:#fff;' : 'background:#fff;color:#003A70;'), pie);
@@ -6249,8 +6282,11 @@ def render_guia():
     pagina = "Docente" if u["rol"] == "Docente" else st.session_state.pagina
     bienvenida = ("", "¡Hola! Soy Ucnin", "Te doy la bienvenida a Gestión de Inasistencias. "
                   "Te mostraré qué hacer. Puedes volver a verme con el botón «Guía».")
+    if pagina == "Gestionar docentes" and st.session_state.get("doc_ver"):
+        pagina = "Ficha docente"
+    bienvenida = ("", f"Soy Ucnin: {pagina}", GUIA_INTRO.get(pagina, bienvenida[2]))
     pasos = [{"q": q, "t": t, "d": d} for q, t, d in [bienvenida] + GUIA_PAGINAS.get(pagina, [])]
-    config = {"pasos": pasos, "img": UCNIN_PNG, "clave": "ucnin_guia_vista"}
+    config = {"pasos": pasos, "img": UCNIN_PNG, "clave": f"ucnin_guia_{pagina}"}
     components.html(_GUIA_JS.replace("__CONFIG__", json.dumps(config)), height=0)
 
 # ==============================================================================
