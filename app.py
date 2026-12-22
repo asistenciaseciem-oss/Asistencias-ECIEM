@@ -5653,10 +5653,11 @@ def render_generar_reporte():
 # PANTALLA 07: GESTIÓN DE DOCENTES (SECRETARÍA)
 # ==============================================================================
 CSS_DOCENTES = """<style>
-[class*="st-key-doccard_"] { transition:transform .2s ease; }
+[class*="st-key-doccard_"] { transition:transform .2s ease; margin-bottom:10px; }
+[class*="st-key-doccard_"] [data-testid="stMarkdownContainer"] { margin-bottom:0 !important; }
 [class*="st-key-doccard_"]:hover { transform:translateY(-6px); }
-.doc-card { background:#fff; border:1px solid #DCE3EE; border-bottom:4px solid #003A70; border-radius:14px;
-  padding:18px 12px 14px; text-align:center; height:218px; overflow:hidden; cursor:pointer;
+.doc-card { box-sizing:border-box; background:#fff; border:1px solid #DCE3EE; border-bottom:4px solid #003A70; border-radius:14px;
+  padding:18px 12px 14px; text-align:center; height:240px; overflow:hidden; cursor:pointer;
   transition:box-shadow .2s ease, border-color .2s ease; }
 .doc-card.off { background:#F1F3F6; border-bottom-color:#A8B0BC; }
 .doc-card.pend { border-bottom-color:#E6B800; }
@@ -6292,9 +6293,11 @@ GUIA_PAGINAS = {
         ("Descargar Excel", "Descargar", "Elige los filtros y descarga tu reporte."),
     ],
     "Gestionar docentes": [
-        ("@.doc-card", "Tarjetas", "Cada tarjeta es un docente. Tócala para ver su ficha. En gris están los inactivos o pendientes."),
+        ("@.doc-card", "Tarjetas", "Cada cuadro es un docente. Tócalo para abrir su ficha. En gris están los inactivos o pendientes."),
+        ("@.doc-foto", "Foto", "Se busca a partir de su correo o cuenta de Google. Si no hay ninguna, verás sus iniciales."),
         ("✓ Activar todos", "Activar", "Devuelve el acceso a todas las cuentas con datos completos."),
         ("✗ Desactivar todos", "Desactivar", "Quita el acceso a todos, por ejemplo al cerrar el período."),
+        ("@.ucn-luna", "Modo noche", "Con la luna oscureces la pantalla; con el sol vuelves al modo día."),
     ],
     "Ficha docente": [
         ("Editar cuenta", "Editar", "Cambia nombre, correo, contraseña, estado y asignaturas. No olvides guardar los cambios."),
