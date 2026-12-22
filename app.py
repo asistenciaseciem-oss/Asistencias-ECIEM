@@ -583,18 +583,23 @@ html body div.stButton button[data-testid="stBaseButton-secondary"]:hover {
 }
 
 /* VENTANAS EMERGENTES (Mi cuenta): claras también con el tema oscuro */
-html body div[data-testid="stDialog"] div[role="dialog"] { background: #FFFFFF !important; color: #1E293B !important;
+html body div[data-testid="stDialog"] > div:has([role="dialog"]),
+html body div[data-testid="stDialog"] [role="dialog"] { background: #FFFFFF !important; color: #1E293B !important;
     border-radius: 20px !important; border-top: 7px solid #003A70; box-shadow: 0 24px 60px rgba(0,20,60,.35) !important; }
-html body div[role="dialog"] h1, html body div[role="dialog"] h2, html body div[role="dialog"] [data-testid="stHeading"] *,
-html body div[role="dialog"] > div:first-child { color: #002D72 !important; }
-html body div[role="dialog"] button[aria-label="Close"] { color: #5B6676 !important; }
-html body div[role="dialog"] [data-testid="stWidgetLabel"], html body div[role="dialog"] [data-testid="stWidgetLabel"] * {
+html body [role="dialog"] h1, html body [role="dialog"] h2, html body [role="dialog"] [data-testid="stHeading"] *,
+html body [role="dialog"] > div:first-child { color: #002D72 !important; }
+html body [role="dialog"] button[aria-label="Close"] { color: #5B6676 !important; }
+html body [role="dialog"] [data-testid="stWidgetLabel"], html body [role="dialog"] [data-testid="stWidgetLabel"] * {
     background: transparent !important; color: #334155 !important; }
-html body div[role="dialog"] [data-baseweb="input"] { border: 1px solid #C9D4E5 !important; border-radius: 12px !important;
+html body [role="dialog"] [data-baseweb="input"] { border: 1px solid #C9D4E5 !important; border-radius: 12px !important;
     overflow: hidden; background: #F8FAFD !important; }
-html body div[role="dialog"] [data-baseweb="input"] * { background-color: transparent !important; color: #1E293B !important; }
-html body div[role="dialog"] [data-baseweb="input"]:focus-within { border-color: #E87722 !important;
+html body [role="dialog"] [data-baseweb="input"] * { background-color: transparent !important; color: #1E293B !important; }
+html body [role="dialog"] [data-baseweb="input"]:focus-within { border-color: #E87722 !important;
     box-shadow: 0 0 0 3px rgba(232,119,34,.18); }
+html body div[data-testid="stDialog"] section[role="dialog"] { border: 0 !important; box-shadow: none !important; }
+html body [role="dialog"] [data-testid="stTextInputRootElement"] { border: 1px solid #C9D4E5 !important; border-radius: 12px !important; }
+html body [role="dialog"] [data-testid="stTextInputRootElement"]:focus-within { border-color: #E87722 !important; }
+html body [role="dialog"] [data-testid="stTextInputRootElement"] button svg { color: #5B6676 !important; fill: #5B6676 !important; }
 .cta-card { display: flex; align-items: center; gap: 14px; padding: 16px; border-radius: 16px; margin-bottom: 12px;
     background: linear-gradient(120deg, #002D72, #003A70 65%, #E87722); }
 .cta-card .cta-av { flex: none; width: 52px; height: 52px; line-height: 52px; border-radius: 50%; text-align: center;
