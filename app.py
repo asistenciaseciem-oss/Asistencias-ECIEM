@@ -6773,70 +6773,85 @@ UCNIN_PNG = "iVBORw0KGgoAAAANSUhEUgAAAL4AAAC9CAYAAAAN4MczAADDdklEQVR42uyddZxd1bn
 # Cada paso: (texto visible del elemento a destacar, título, explicación)
 GUIA_PAGINAS = {
     "Inicio": [
-        ("Registrar solicitud", "Registrar", "Aquí ingresas una nueva justificación de inasistencia."),
-        ("Consultar", "Consultar", "Busca solicitudes y revisa en qué estado están."),
-        ("Cargar planilla", "Cargar planilla", "Sube muchas solicitudes de una sola vez."),
-        ("Generar reporte", "Reportes", "Descarga la información en Excel."),
+        ("Registrar solicitud", "1. Registrar", "Úsalo cuando un estudiante entrega un justificante. Ingresas sus datos, las fechas y sus asignaturas."),
+        ("Consultar", "2. Consultar", "Sirve para saber en qué quedó una solicitud: En proceso, Aceptado o Rechazado. También puedes editarla."),
+        ("Cargar planilla", "3. Cargar planilla", "Si tienes muchas solicitudes en Excel, súbelas juntas en vez de escribirlas una por una."),
+        ("Generar reporte", "4. Reportes", "Filtra la información que necesitas y descárgala en Excel."),
+        ("Mi cuenta", "Tu cuenta", "Aquí cambias tu contraseña. Cuando termines de trabajar, usa «Cerrar sesión»."),
+    ],
+    "Inicio Jefatura": [
+        ("Consultar y revisar", "Tu tarea principal", "El número entre paréntesis son las solicitudes que esperan tu decisión."),
+        ("Mi cuenta", "Tu cuenta", "Aquí cambias tu contraseña. Cuando termines de trabajar, usa «Cerrar sesión»."),
     ],
     "Registrar solicitud": [
-        ("RUT del estudiante", "Estudiante", "Parte escribiendo el RUT y completa los datos."),
-        ("Fecha de inicio", "Fechas", "Indica desde y hasta cuándo fue la inasistencia."),
-        ("+ Agregar asignatura", "Asignaturas", "Agrega cada asignatura afectada."),
-        ("Antecedentes recibidos", "Antecedentes", "Adjunta los certificados en PDF o imagen."),
-        ("Guardar solicitud", "Guardar", "Revisa todo y guarda la solicitud."),
+        ("Carrera", "Paso 1: carrera", "Elígela primero: define qué asignaturas podrás seleccionar."),
+        ("RUT del estudiante", "Paso 2: estudiante", "Escribe el RUT, por ejemplo 12.345.678-5. La app revisa el dígito verificador. Los campos con * son obligatorios."),
+        ("Fecha de inicio", "Paso 3: inasistencia", "Indica el primer y el último día que faltó. Si fue un solo día, usa la misma fecha."),
+        ("+ Agregar asignatura", "Paso 4: asignaturas", "Elige nivel, asignatura y paralelo, y presiona este botón. Repite por cada asignatura afectada."),
+        ("Fecha de entrega", "Paso 5: entrega", "Es el día en que el estudiante entregó el justificante. No puede ser futura ni anterior a la inasistencia."),
+        ("Antecedentes recibidos", "Paso 6: respaldo", "Adjunta el certificado en PDF o imagen. No subas dos veces el mismo archivo."),
+        ("Justificante físico", "¿Lo entregó en papel?", "Marca esta casilla. Sin archivo ni marca, Jefatura no podrá aceptar la solicitud."),
+        ("Guardar solicitud", "Paso 7: guardar", "Revisa los datos y guarda. Quedará «En proceso» hasta que Jefatura decida. Anota el número de solicitud."),
     ],
     "Consultar solicitudes": [
-        ("RUT o nombre del estudiante", "Buscar", "Escribe el RUT o el nombre."),
-        ("Estado actual", "Filtrar", "Elige el estado que quieres ver."),
-        ("Buscar", "Resultados", "Presiona Buscar para ver las solicitudes."),
+        ("RUT o nombre del estudiante", "Buscar", "Basta con parte del nombre o el RUT. Déjalo vacío para ver a todos."),
+        ("Estado actual", "Filtrar", "«En proceso» espera decisión. «Aceptado» y «Rechazado» ya fueron resueltas."),
+        ("Buscar", "Ver resultados", "Presiona aquí para aplicar los filtros."),
+        ("Editar", "Corregir", "Permite arreglar datos o agregar antecedentes. No cambia la decisión de Jefatura."),
     ],
     "Consultar y revisar": [
-        ("RUT o", "Buscar", "Encuentra la solicitud por estudiante."),
-        ("Estado actual", "Pendientes", "Las que están En proceso esperan tu decisión."),
-        ("Buscar", "Revisar", "Abre una solicitud para aceptarla, rechazarla o pedir antecedentes."),
+        ("RUT o", "Encontrar", "Busca por estudiante si necesitas una solicitud en particular."),
+        ("Estado actual", "Pendientes", "Empieza por «En proceso»: son las que esperan tu decisión."),
+        ("Buscar", "Abrir", "Aplica el filtro y elige una solicitud para ver su detalle y antecedentes."),
+        ("Aceptar", "Aceptar", "Úsalo si el respaldo justifica las fechas. Necesita un archivo o justificante físico."),
+        ("Rechazar", "Rechazar", "Antes, escribe el motivo en la observación de la revisión."),
+        ("Solicitar antecedentes", "Pedir más datos", "Explica qué falta. La solicitud sigue «En proceso»."),
     ],
     "Cargar planilla": [
-        ("Plantilla de carga", "Plantilla", "Descarga el formato y complétalo."),
-        ("@[data-testid=\"stFileUploader\"]", "Subir", "Sube aquí tu planilla. Revisa la vista previa antes de cargar."),
+        ("Plantilla de carga", "Paso 1: plantilla", "Descárgala y llénala sin cambiar los nombres de las columnas."),
+        ("@[data-testid=\"stFileUploader\"]", "Paso 2: subir", "Elige tu archivo. Todavía no se guarda nada."),
+        ("Cargar desde Google Sheets", "Otra opción", "También puedes usar el enlace de una planilla de Google compartida."),
+        ("@.ucn-table-wrap", "Paso 3: revisar y cargar", "Mira la vista previa y corrige las filas con errores. Las cargadas quedan «En proceso» para Jefatura."),
     ],
     "Generar reporte": [
-        ("Descargar Excel", "Descargar", "Elige los filtros y descarga tu reporte."),
+        ("Desde", "Paso 1: filtros", "Elige el rango de fechas y los demás filtros que te interesen."),
+        ("Preparar reporte", "Paso 2: preparar", "La app reúne las solicitudes que cumplen tus filtros."),
+        ("Descargar Excel", "Paso 3: descargar", "Guarda el archivo en tu equipo y ábrelo con Excel."),
     ],
     "Gestionar docentes": [
-        ("@.doc-card", "Tarjetas", "Cada cuadro es un docente. Tócalo para abrir su ficha. En gris están los inactivos o pendientes."),
-        ("@.doc-foto", "Foto", "Se busca a partir de su correo o cuenta de Google. Si no hay ninguna, verás sus iniciales."),
-        ("Activar todos", "Activar", "Devuelve el acceso a todas las cuentas con datos completos."),
-        ("Desactivar todos", "Desactivar", "Quita el acceso a todos, por ejemplo al cerrar el período."),
-        ("@.ucn-luna", "Modo noche", "Con la luna oscureces la pantalla; con el sol vuelves al modo día."),
+        ("@.doc-card", "Tarjetas", "Cada cuadro es un docente. Tócalo para ver su ficha y sus asignaturas."),
+        ("Activar todos", "Activar", "Devuelve el acceso a las cuentas con datos completos. Pide confirmación."),
+        ("Desactivar todos", "Desactivar", "Quita el acceso a todos, por ejemplo al cerrar un semestre. Pide confirmación."),
     ],
     "Ficha docente": [
-        ("Editar cuenta", "Editar", "Cambia nombre, correo, contraseña, estado y asignaturas. No olvides guardar los cambios."),
+        ("Editar cuenta", "Editar", "Cambia nombre, correo, contraseña, estado y asignaturas. La contraseña nueva necesita 8 caracteres."),
         ("Volver a docentes", "Volver", "Regresa a las tarjetas de todos los docentes."),
     ],
     "Solicitudes de acceso": [
-        ("Resolución", "Accesos", "Autoriza o rechaza a los docentes que piden acceso."),
+        ("Resolución", "Decidir", "Confirma que el correo y las asignaturas correspondan antes de autorizar. Si rechazas, puedes indicar el motivo."),
     ],
     "Docente": [
-        ("Período académico", "Período", "Elige el semestre que quieres revisar."),
-        ("Buscar estudiante", "Buscar", "Escribe un nombre o RUT para ver solo a ese estudiante."),
-        ("Todos mis cursos", "Tus cursos", "Muestra todos tus cursos. Para ver uno solo, elígelo en la lista de al lado."),
-        ("@.ucn-kpi-card", "Resumen", "Justificaciones aceptadas, estudiantes distintos y las aceptadas en los últimos 7 días."),
-        ("@.ucn-table-wrap", "Nómina", "Quién faltó, a qué asignatura y entre qué fechas. Solo aparecen las solicitudes aceptadas."),
-        ("Descargar mi nómina", "Descargar", "Baja en Excel la nómina que estás viendo, con los filtros aplicados."),
+        ("Período académico", "Paso 1: semestre", "Elige el período que quieres revisar."),
+        ("Todos mis cursos", "Paso 2: curso", "Muestra todos tus cursos o elige uno solo."),
+        ("Buscar estudiante", "Paso 3: buscar", "Escribe un nombre o RUT para ver solo a ese estudiante."),
+        ("@.ucn-kpi-card", "Resumen", "Justificaciones aceptadas, estudiantes distintos y otros totales de lo que estás viendo."),
+        ("@.ucn-table-wrap", "Nómina", "Indica quién faltó, a qué asignatura y entre qué fechas. Úsala para reprogramar evaluaciones."),
+        ("Descargar mi nómina", "Descargar", "Guarda en Excel la nómina que estás viendo."),
     ],
 }
 
 GUIA_INTRO = {
-    "Inicio": "Este es tu punto de partida. Desde aquí entras a cada tarea de Gestión de Inasistencias.",
-    "Registrar solicitud": "Aquí se ingresa una justificación paso a paso: estudiante, fechas, asignaturas y respaldos.",
-    "Consultar solicitudes": "Aquí encuentras solicitudes ya ingresadas y revisas en qué estado están.",
-    "Consultar y revisar": "Aquí buscas solicitudes y resuelves las que esperan una decisión.",
-    "Cargar planilla": "Aquí ingresas muchas solicitudes a la vez usando la plantilla.",
-    "Generar reporte": "Aquí eliges qué información quieres y la descargas en Excel.",
-    "Gestionar docentes": "Aquí administras las cuentas docentes y sus asignaturas.",
+    "Inicio": "Este es tu punto de partida. Te explico para qué sirve cada botón. En cada apartado, presiona «Guía» y te acompaño.",
+    "Inicio Jefatura": "Aquí resuelves las justificaciones de tu carrera. Te muestro por dónde empezar.",
+    "Registrar solicitud": "Vamos a ingresar una justificación en 7 pasos: carrera, estudiante, fechas, asignaturas, entrega, respaldo y guardar.",
+    "Consultar solicitudes": "Aquí encuentras solicitudes ya ingresadas, ves su estado y corriges datos.",
+    "Consultar y revisar": "Aquí buscas una solicitud, revisas su respaldo y decides: aceptar, rechazar o pedir antecedentes.",
+    "Cargar planilla": "Aquí ingresas muchas solicitudes a la vez: descargar plantilla, llenarla, subirla y revisar.",
+    "Generar reporte": "Aquí obtienes un Excel en 3 pasos: filtrar, preparar y descargar.",
+    "Gestionar docentes": "Aquí administras quién de los docentes puede ingresar y qué asignaturas dicta.",
     "Ficha docente": "Estos son los datos del docente y las asignaturas que dicta.",
-    "Solicitudes de acceso": "Aquí decides quién de los docentes que piden acceso puede entrar.",
-    "Docente": "Aquí revisas las inasistencias de tus cursos y descargas tu nómina.",
+    "Solicitudes de acceso": "Aquí decides si un docente nuevo puede entrar al sistema.",
+    "Docente": "Aquí revisas las inasistencias aceptadas de tus cursos y descargas tu nómina.",
 }
 
 _GUIA_JS = r"""
@@ -6988,7 +7003,10 @@ def render_guia():
                   "Te mostraré qué hacer. Puedes volver a verme con el botón «Guía».")
     if pagina == "Gestionar docentes" and st.session_state.get("doc_ver"):
         pagina = "Ficha docente"
-    bienvenida = ("", f"Soy Ucnin: {pagina}", GUIA_INTRO.get(pagina, bienvenida[2]))
+    titulo = f"Soy Ucnin: {pagina}"
+    if pagina == "Inicio" and u["rol"] == "Jefatura de Carrera":
+        pagina = "Inicio Jefatura"
+    bienvenida = ("", titulo, GUIA_INTRO.get(pagina, bienvenida[2]))
     pasos = [{"q": q, "t": t, "d": d} for q, t, d in [bienvenida] + GUIA_PAGINAS.get(pagina, [])]
     config = {"pasos": pasos, "img": UCNIN_PNG, "clave": f"ucnin_guia_{pagina}"}
     ejecutar_js(_GUIA_JS.replace("__CONFIG__", json.dumps(config)))
