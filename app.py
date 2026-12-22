@@ -95,12 +95,18 @@ def fila_funcionario(id_funcionario) -> dict:
 
 ROLES_CON_CARRERA = ("Secretaría", "Jefatura de Carrera")
 
+# Carrera de cada Secretaría. La guardada en dim_funcionario tiene prioridad sobre esto.
+CARRERA_SECRETARIA_POR_CORREO = {"secretaria.ingeco@ucn.cl": "Ingeniería Comercial"}
+CARRERA_SECRETARIA_POR_DEFECTO = "Ingeniería en Información y Control de Gestión"
+
 def carrera_asignada(user: dict):
     """Carrera propia del usuario: la de dim_funcionario o, si no, la de CARRERA_POR_CORREO."""
     user = user or {}
     if user.get("carrera"):
         return user["carrera"]
     correo = str(user.get("email", "")).strip().lower()
+    if user.get("rol") == "Secretaría":
+        return CARRERA_SECRETARIA_POR_CORREO.get(correo, CARRERA_SECRETARIA_POR_DEFECTO)
     return CARRERA_POR_CORREO.get(correo)
 
 def solo_mi_carrera() -> bool:
@@ -116,33 +122,12 @@ def carrera_del_usuario(user: dict):
 def _cambiar_solo_carrera():
     st.session_state["solo_mi_carrera"] = st.session_state["w_solo_carrera"]
 
-def _guardar_mi_carrera():
-    """La Secretaría elige su carrera una vez: queda en la sesión y, si la base lo permite, guardada."""
-    carrera = st.session_state.get("w_mi_carrera")
-    if not carrera:
-        return
-    usuario = st.session_state.usuario
-    usuario["carrera"] = carrera
-    st.session_state["solo_mi_carrera"] = True
-    try:
-        res = (supabase.table("dim_funcionario").update({"carrera": carrera})
-               .eq("id_funcionario", usuario["id_funcionario"]).execute())
-        st.session_state["carrera_sin_guardar"] = not res.data
-    except Exception:
-        st.session_state["carrera_sin_guardar"] = True
-
 def render_interruptor_carrera(user: dict):
     if user.get("rol") not in ROLES_CON_CARRERA:
         return
     mia = carrera_asignada(user)
     if not mia:
-        if user.get("rol") == "Secretaría":
-            st.selectbox("¿Qué carrera atiendes? (elígela para activar «Solo mi carrera»)", CARRERAS_OFICIALES,
-                         index=None, placeholder="Mientras no elijas, ves las dos carreras",
-                         key="w_mi_carrera", on_change=_guardar_mi_carrera)
         return
-    if st.session_state.get("carrera_sin_guardar"):
-        st.caption("No se pudo guardar tu carrera en la base: tendrás que elegirla de nuevo al volver a entrar.")
     st.toggle(f"Solo mi carrera: {mia}", value=solo_mi_carrera(), key="w_solo_carrera", on_change=_cambiar_solo_carrera,
               help="Apágalo para atender también la otra carrera, por ejemplo si falta su Jefatura o Secretaría.")
     if not solo_mi_carrera():
