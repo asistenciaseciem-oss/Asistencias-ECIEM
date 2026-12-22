@@ -258,14 +258,7 @@ def usuario_google_actual():
 
 ESTADOS_OFICIALES = ["En proceso", "Aceptado", "Rechazado"]
 
-NIVELES_MAPA = {
-    "Nivel 1 (1° Semestre)": 1,
-    "Nivel 2 (2° Semestre)": 2,
-    "Nivel 3 (3° Semestre)": 3,
-    "Nivel 4 (4° Semestre)": 4,
-    "Nivel 5 (5° Semestre)": 5,
-    "Nivel 6 (6° Semestre)": 6,
-}
+NIVELES_MAPA = {f"Nivel {n} ({n}° Semestre)": n for n in range(1, 11)}
 
 # ==============================================================================
 # PERÍODOS DINÁMICOS (ESCALABLE EN EL TIEMPO SIN TOCAR CÓDIGO)
