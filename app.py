@@ -2987,7 +2987,9 @@ def render_portal_docente():
 
     n_reg = len(df_fil)
     n_est = df_fil["rut_bd"].nunique() if not df_fil.empty else 0
-    n_dias = int(df_fil["dias_ausencia"].sum()) if not df_fil.empty else 0
+    hace_una_semana = date.today() - timedelta(days=6)  # hoy y los 6 días anteriores
+    n_nuevas = sum(isinstance(f, date) and pd.notna(f) and f >= hace_una_semana
+                   for f in df_fil["fecha_resolucion"]) if not df_fil.empty else 0
 
     k1, k2, k3 = st.columns(3, gap="medium")
     with k1:
@@ -3004,8 +3006,8 @@ def render_portal_docente():
         )
     with k3:
         st.markdown(
-            f'<div class="ucn-kpi-card gold-accent"><div><div class="ucn-kpi-info-title">Días justificados</div>'
-            f'<div class="ucn-kpi-info-sub">Suma inclusiva</div></div><div class="ucn-kpi-number">{n_dias}</div></div>',
+            f'<div class="ucn-kpi-card gold-accent"><div><div class="ucn-kpi-info-title">Nuevas esta semana</div>'
+            f'<div class="ucn-kpi-info-sub">Aceptadas en los últimos 7 días</div></div><div class="ucn-kpi-number">{n_nuevas}</div></div>',
             unsafe_allow_html=True,
         )
 
