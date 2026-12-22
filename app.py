@@ -116,10 +116,33 @@ def carrera_del_usuario(user: dict):
 def _cambiar_solo_carrera():
     st.session_state["solo_mi_carrera"] = st.session_state["w_solo_carrera"]
 
-def render_interruptor_carrera(user: dict):
-    mia = carrera_asignada(user)
-    if not mia or user.get("rol") not in ROLES_CON_CARRERA:
+def _guardar_mi_carrera():
+    """La Secretaría elige su carrera una vez: queda en la sesión y, si la base lo permite, guardada."""
+    carrera = st.session_state.get("w_mi_carrera")
+    if not carrera:
         return
+    usuario = st.session_state.usuario
+    usuario["carrera"] = carrera
+    st.session_state["solo_mi_carrera"] = True
+    try:
+        res = (supabase.table("dim_funcionario").update({"carrera": carrera})
+               .eq("id_funcionario", usuario["id_funcionario"]).execute())
+        st.session_state["carrera_sin_guardar"] = not res.data
+    except Exception:
+        st.session_state["carrera_sin_guardar"] = True
+
+def render_interruptor_carrera(user: dict):
+    if user.get("rol") not in ROLES_CON_CARRERA:
+        return
+    mia = carrera_asignada(user)
+    if not mia:
+        if user.get("rol") == "Secretaría":
+            st.selectbox("¿Qué carrera atiendes? (elígela para activar «Solo mi carrera»)", CARRERAS_OFICIALES,
+                         index=None, placeholder="Mientras no elijas, ves las dos carreras",
+                         key="w_mi_carrera", on_change=_guardar_mi_carrera)
+        return
+    if st.session_state.get("carrera_sin_guardar"):
+        st.caption("No se pudo guardar tu carrera en la base: tendrás que elegirla de nuevo al volver a entrar.")
     st.toggle(f"Solo mi carrera: {mia}", value=solo_mi_carrera(), key="w_solo_carrera", on_change=_cambiar_solo_carrera,
               help="Apágalo para atender también la otra carrera, por ejemplo si falta su Jefatura o Secretaría.")
     if not solo_mi_carrera():
