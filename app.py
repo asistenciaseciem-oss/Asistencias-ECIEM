@@ -76,9 +76,14 @@ CARRERAS_OFICIALES = [
 # Cada Jefatura de Carrera ve únicamente a los estudiantes de su carrera.
 # Para agregar otro usuario, basta con sumar su correo a este diccionario.
 CARRERA_POR_CORREO = {  # respaldo; manda la carrera guardada en dim_funcionario
+    # Cuentas de prueba de la página (entran con contraseña)
+    "jc.iicg.cqbo@ucn.cl": "Ingeniería en Información y Control de Gestión",
+    "jc.ico.cqbo@ucn.cl": "Ingeniería Comercial",
+    # Jefaturas reales (entran con Google). Van al final para que los avisos les lleguen a ellas.
     "natalia.araya@ucn.cl": "Ingeniería en Información y Control de Gestión",
     "aarojas@ucn.cl": "Ingeniería Comercial",
 }
+CORREOS_JEFATURA_PRUEBA = {"jc.iicg.cqbo@ucn.cl", "jc.ico.cqbo@ucn.cl"}  # nunca reciben avisos
 
 def fila_funcionario(id_funcionario) -> dict:
     """Fila de dim_funcionario (Secretaría / Jefatura); {} si no se puede leer."""
@@ -88,15 +93,37 @@ def fila_funcionario(id_funcionario) -> dict:
         return {}
     return dict(filas[0]) if filas else {}
 
-def carrera_del_usuario(user: dict):
-    """Carrera asignada al usuario (None = sin restricción).
-    Si la sesión trae una carrera explícita (login Google en modo prueba) se usa esa;
-    si no, se busca por correo en CARRERA_POR_CORREO."""
+ROLES_CON_CARRERA = ("Secretaría", "Jefatura de Carrera")
+
+def carrera_asignada(user: dict):
+    """Carrera propia del usuario: la de dim_funcionario o, si no, la de CARRERA_POR_CORREO."""
     user = user or {}
     if user.get("carrera"):
         return user["carrera"]
     correo = str(user.get("email", "")).strip().lower()
     return CARRERA_POR_CORREO.get(correo)
+
+def solo_mi_carrera() -> bool:
+    """Estado del interruptor «Solo mi carrera» (encendido al iniciar cada sesión)."""
+    return st.session_state.get("solo_mi_carrera", True)
+
+def carrera_del_usuario(user: dict):
+    """Carrera por la que se está filtrando ahora (None = se ven las dos)."""
+    if (user or {}).get("rol") in ROLES_CON_CARRERA and not solo_mi_carrera():
+        return None
+    return carrera_asignada(user)
+
+def _cambiar_solo_carrera():
+    st.session_state["solo_mi_carrera"] = st.session_state["w_solo_carrera"]
+
+def render_interruptor_carrera(user: dict):
+    mia = carrera_asignada(user)
+    if not mia or user.get("rol") not in ROLES_CON_CARRERA:
+        return
+    st.toggle(f"Solo mi carrera: {mia}", value=solo_mi_carrera(), key="w_solo_carrera", on_change=_cambiar_solo_carrera,
+              help="Apágalo para atender también la otra carrera, por ejemplo si falta su Jefatura o Secretaría.")
+    if not solo_mi_carrera():
+        st.caption("Estás viendo y atendiendo las dos carreras.")
 
 # ==============================================================================
 # ACCESO CON GOOGLE (OIDC) · MODO PRUEBA: LISTA CERRADA DE CORREOS
@@ -1474,12 +1501,15 @@ def filtrar_por_texto(df: pd.DataFrame, consulta: str) -> pd.DataFrame:
     return df[mask]
 
 def filtrar_por_carrera_usuario(df: pd.DataFrame, user: dict) -> pd.DataFrame:
-    """Cada Jefatura solo ve las solicitudes de estudiantes de su carrera."""
-    if (user or {}).get("rol") != "Jefatura de Carrera" or df.empty:
+    """Jefatura y Secretaría ven solo su carrera mientras «Solo mi carrera» esté encendido."""
+    rol = (user or {}).get("rol")
+    if rol not in ROLES_CON_CARRERA or df.empty:
         return df
-    carrera = carrera_del_usuario(user)
-    if not carrera:  # Jefatura sin carrera asignada: no ve nada (denegar por defecto)
-        return df.iloc[0:0]
+    if carrera_asignada(user) and not solo_mi_carrera():
+        return df
+    carrera = carrera_asignada(user)
+    if not carrera:  # Secretaría sin carrera asignada ve todo; Jefatura sin carrera, nada
+        return df if rol == "Secretaría" else df.iloc[0:0]
     return df[df["nombre_carrera"].astype(str).str.strip().str.lower() == carrera.strip().lower()]
 
 def asegurar_fecha_en_dim_tiempo(fecha_obj: date) -> int:
@@ -1995,7 +2025,8 @@ def correos_jefatura_por_carrera(carreras) -> list:
     inverso = {normalizar_texto_clave(v): k for k, v in CARRERA_POR_CORREO.items()}
     try:  # el correo actualizado desde «Mi cuenta» reemplaza al de la lista fija
         for f in supabase.table("dim_funcionario").select("*").eq("rol", "Jefatura de Carrera").execute().data or []:
-            if f.get("carrera") and f.get("email") and f.get("activo") is not False:
+            if (f.get("carrera") and f.get("email") and f.get("activo") is not False
+                    and str(f["email"]).strip().lower() not in CORREOS_JEFATURA_PRUEBA):
                 inverso[normalizar_texto_clave(f["carrera"])] = f["email"]
     except Exception:
         pass
@@ -2532,15 +2563,15 @@ def _contenido_mi_cuenta():
     # El correo es la llave de acceso: aquí solo se muestra
     st.text_input("Correo institucional", value=correo_actual, disabled=True, key="cta_correo")
 
+    if usuario["rol"] == "Jefatura de Carrera":
+        render_traspaso_jefatura(usuario)
+
     if usuario.get("via_google"):
         st.caption("Ingresaste con Google. La contraseña se administra en tu cuenta Google.")
         return
 
     if not st.toggle("Cambiar contraseña", key="cta_cambiar"):
         return
-
-    if usuario["rol"] == "Jefatura de Carrera":
-        render_traspaso_jefatura(usuario)
 
     with st.form("form_mi_cuenta", border=False):
         actual = st.text_input("Contraseña actual", type="password",
@@ -2640,6 +2671,7 @@ def render_topbar(boton_izq_texto="Inicio"):
     with col_nav2:
         if st.button("Cerrar sesión", key="nav_top_logout", type="secondary", use_container_width=True):
             cerrar_sesion()
+    render_interruptor_carrera(user)
     if abrir_cuenta:
         for k in ("cta_correo", "cta_actual", "cta_nueva", "cta_repetida"):
             st.session_state.pop(k, None)  # la ventana siempre abre limpia
@@ -2665,6 +2697,10 @@ def render_banner(titulo: str, subtitulo: str, tag: str = "Gestión de Inasisten
 def render_eciem_nav_pills(total_sol: int = 0, en_proc: int = 0):
     rol = st.session_state.usuario["rol"]
     pag = st.session_state.pagina
+    if carrera_del_usuario(st.session_state.usuario):
+        df_mia = filtrar_por_carrera_usuario(cargar_hechos_detallados(), st.session_state.usuario)
+        total_sol = df_mia["numero_solicitud"].nunique() if not df_mia.empty else 0
+        en_proc = df_mia[df_mia["estado"] == "En proceso"]["numero_solicitud"].nunique() if not df_mia.empty else 0
 
     if rol == "Secretaría":
         c1, c2, c3, c4, c5, c6, c7 = st.columns([1.0, 1.55, 1.8, 1.45, 1.45, 1.25, 1.55], gap="small")
@@ -2994,6 +3030,8 @@ def _login_google_autorizado(correo_g: str):
                 st.markdown('<div class="ucn-strip-err">Tu cuenta de Jefatura no tiene una carrera asignada.</div>', unsafe_allow_html=True)
                 return
             sesion["carrera"] = carrera
+        elif user.get("carrera"):
+            sesion["carrera"] = user["carrera"]
         sesion["via_google"] = True
         st.session_state.usuario = sesion
         st.session_state.pagina = "Inicio"
@@ -3250,10 +3288,10 @@ def render_login():
                         ph_err.markdown('<div class="ucn-strip-err">Usuario o contraseña incorrectos.</div>', unsafe_allow_html=True)
                         return
                     user = res.data[0]
-                    if user["rol"] == "Jefatura de Carrera":
+                    if user["rol"] in ROLES_CON_CARRERA:
                         # La carrera guardada en la base tiene prioridad: permite cambiar el correo sin perderla
                         user["carrera"] = user.get("carrera") or fila_funcionario(user["id_funcionario"]).get("carrera")
-                    if user["rol"] == "Jefatura de Carrera" and not carrera_del_usuario(user):
+                    if user["rol"] == "Jefatura de Carrera" and not carrera_asignada(user):
                         ph_err.markdown('<div class="ucn-strip-err">Tu cuenta de Jefatura no tiene una carrera asignada. '
                                     'Pide al administrador que la agregue.</div>', unsafe_allow_html=True)
                         return
@@ -3741,7 +3779,11 @@ def render_registrar_solicitud():
             )
 
         with c_car:
-            carrera_sel = st.selectbox("Carrera *", CARRERAS_OFICIALES, key="reg_carrera_sel")
+            mi_carrera = carrera_del_usuario(st.session_state.usuario)
+            opciones_carrera = [mi_carrera] if mi_carrera else CARRERAS_OFICIALES
+            if st.session_state.get("reg_carrera_sel") not in (None, *opciones_carrera):
+                st.session_state["reg_carrera_sel"] = opciones_carrera[0]
+            carrera_sel = st.selectbox("Carrera *", opciones_carrera, key="reg_carrera_sel")
 
         email_est_input = st.text_input(
             "Correo del estudiante *",
@@ -5762,6 +5804,10 @@ def render_cargar_planilla():
         if f_val is not None and f_entrega is not None and f_val < f_entrega:
             errores_fila.append("Fecha Validación anterior a Entrega")
 
+        mi_carrera = carrera_del_usuario(st.session_state.usuario)
+        if mi_carrera and asig_obj and asig_obj.get("carrera") != mi_carrera:
+            errores_fila.append(f"Es de {asig_obj.get('carrera')}: apaga «Solo mi carrera» para cargarla")
+
         if not errores_fila:
             clave_u = (rut_norm, asig_obj["id_asignatura"], par_final, f_entrega.isoformat())
             if (f_ini, f_ter) in claves_vistas.get(clave_u, ()):
@@ -6825,19 +6871,23 @@ GUIA_PAGINAS = {
         ("Eliminar profesor", "Eliminar", "Es definitivo. Si solo quieres quitar el acceso, desactiva la cuenta."),
     ],
     "Inicio": [
+        ("Solo mi carrera", "Tu carrera", "Encendido ves solo tu carrera. Apágalo si falta tu compañera y debes atender la otra."),
         ("Registrar solicitud", "1. Registrar", "Úsalo cuando un estudiante entrega un justificante. Ingresas sus datos, las fechas y sus asignaturas."),
         ("Consultar", "2. Consultar", "Sirve para saber en qué quedó una solicitud: En proceso, Aceptado o Rechazado. También puedes editarla."),
         ("Cargar planilla", "3. Cargar planilla", "Si tienes muchas solicitudes en Excel, súbelas juntas en vez de escribirlas una por una."),
         ("Generar reporte", "4. Reportes", "Filtra la información que necesitas y descárgala en Excel."),
-        ("Mi cuenta", "Tu cuenta", "Aquí cambias tu contraseña. Cuando termines de trabajar, usa «Cerrar sesión»."),
+        ("Docentes", "5. Docentes", "Fichas de los docentes: corregir datos, activar o desactivar cuentas."),
+        ("Solicitudes", "6. Solicitudes de acceso", "Docentes que entraron con Google y esperan que los autorices. El número indica los pendientes."),
+        ("Mi cuenta", "Tu cuenta", "Aquí cambias tu contraseña (con Google se administra en tu cuenta Google). Al terminar, usa «Cerrar sesión»."),
     ],
     "Inicio Jefatura": [
+        ("Solo mi carrera", "Tu carrera", "Encendido decides solo sobre tu carrera. Apágalo para atender la otra si falta su Jefatura."),
         ("Consultar y revisar", "Tu tarea principal", "El número entre paréntesis son las solicitudes que esperan tu decisión."),
-        ("Mi cuenta", "Tu cuenta", "Aquí cambias tu contraseña. Cuando termines de trabajar, usa «Cerrar sesión»."),
-        ("Mi cuenta", "¿Dejas el cargo?", "Dentro de «Mi cuenta», «Entregar la jefatura» traspasa tu acceso a quien te reemplaza. Lo pierdes de inmediato."),
+        ("Mi cuenta", "Tu cuenta", "Aquí cambias tu contraseña (con Google se administra en tu cuenta Google). Al terminar, usa «Cerrar sesión»."),
+        ("Mi cuenta", "¿Dejas el cargo?", "Abre «Mi cuenta» y luego «Entregar la jefatura a otra persona», también si entras con Google. Pierdes el acceso de inmediato."),
     ],
     "Registrar solicitud": [
-        ("Carrera", "Paso 1: carrera", "Elígela primero: define qué asignaturas podrás seleccionar."),
+        ("Carrera", "Paso 1: carrera", "Elígela primero: define las asignaturas. Para registrar una de la otra carrera, apaga «Solo mi carrera»."),
         ("RUT del estudiante", "Paso 2: estudiante", "Escribe el RUT, por ejemplo 12.345.678-5. La app revisa el dígito verificador. Los campos con * son obligatorios."),
         ("Fecha de inicio", "Paso 3: inasistencia", "Indica el primer y el último día que faltó. Si fue un solo día, usa la misma fecha."),
         ("+ Agregar asignatura", "Paso 4: asignaturas", "Elige nivel, asignatura y paralelo, y presiona este botón. Repite por cada asignatura afectada."),
@@ -6848,12 +6898,14 @@ GUIA_PAGINAS = {
     ],
     "Consultar solicitudes": [
         ("RUT o nombre del estudiante", "Buscar", "Basta con parte del nombre o el RUT. Déjalo vacío para ver a todos."),
+        ("Solo mi carrera", "Carrera", "Apágalo para buscar también en la otra carrera."),
         ("Estado actual", "Filtrar", "«En proceso» espera decisión. «Aceptado» y «Rechazado» ya fueron resueltas."),
         ("Buscar", "Ver resultados", "Presiona aquí para aplicar los filtros."),
         ("Editar", "Corregir", "Permite arreglar datos o agregar antecedentes. No cambia la decisión de Jefatura."),
     ],
     "Consultar y revisar": [
         ("RUT o", "Encontrar", "Busca por estudiante si necesitas una solicitud en particular."),
+        ("Solo mi carrera", "Carrera", "Apágalo si necesitas revisar solicitudes de la otra carrera."),
         ("Estado actual", "Pendientes", "Empieza por «En proceso»: son las que esperan tu decisión."),
         ("Buscar", "Abrir", "Aplica el filtro y elige una solicitud para ver su detalle y antecedentes."),
         ("Aceptar", "Aceptar", "Úsalo si el respaldo justifica las fechas. Necesita un archivo o justificante físico."),
@@ -6864,7 +6916,7 @@ GUIA_PAGINAS = {
         ("Plantilla de carga", "Paso 1: plantilla", "Descárgala y llénala sin cambiar los nombres de las columnas."),
         ("@[data-testid=\"stFileUploader\"]", "Paso 2: subir", "Elige tu archivo. Todavía no se guarda nada."),
         ("Cargar desde Google Sheets", "Otra opción", "También puedes usar el enlace de una planilla de Google compartida."),
-        ("@.ucn-table-wrap", "Paso 3: revisar y cargar", "Mira la vista previa y corrige las filas con errores. Las cargadas quedan «En proceso» para Jefatura."),
+        ("@.ucn-table-wrap", "Paso 3: revisar y cargar", "Corrige las filas con errores. Las de la otra carrera requieren apagar «Solo mi carrera». Las cargadas quedan «En proceso»."),
     ],
     "Generar reporte": [
         ("Desde", "Paso 1: filtros", "Elige el rango de fechas y los demás filtros que te interesen."),
@@ -6881,7 +6933,8 @@ GUIA_PAGINAS = {
         ("Volver a docentes", "Volver", "Regresa a las tarjetas de todos los docentes."),
     ],
     "Solicitudes de acceso": [
-        ("Resolución", "Decidir", "Confirma que el correo y las asignaturas correspondan antes de autorizar. Si rechazas, puedes indicar el motivo."),
+        ("Resolución", "Decidir", "Revisa el correo y las asignaturas, y marca Autorizar o Rechazar. Al rechazar puedes indicar el motivo."),
+        ("Confirmar", "Confirmar", "Aplica tu decisión y avisa por correo al docente."),
     ],
     "Docente": [
         ("Período académico", "Paso 1: semestre", "Elige el período que quieres revisar."),
