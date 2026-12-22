@@ -606,6 +606,7 @@ html body [role="dialog"] [data-testid="stTextInputRootElement"] button svg { co
     background: #FFFFFF; color: #002D72; font-weight: 700; font-size: 18px; }
 .cta-card b { display: block; color: #FFFFFF; font-size: 17px; }
 .cta-card small { color: #DCE6F5; font-size: 13px; }
+html body [role="dialog"] [data-testid="InputInstructions"] { display: none !important; }
 /* Botón de formulario secundario (Cancelar en «Mi cuenta») */
 html body div.stFormSubmitButton button[kind="secondaryFormSubmit"],
 html body div.stFormSubmitButton button[data-testid="stBaseButton-secondaryFormSubmit"] {
@@ -2505,10 +2506,6 @@ def _contenido_mi_cuenta():
     usuario = st.session_state.usuario
     fila = fila_cuenta(usuario)
     correo_actual = str(fila.get("email") or usuario.get("email", "")).strip().lower()
-    # Sin la columna «carrera», la Jefatura se identifica por su correo: cambiarlo le quitaría el acceso
-    es_docente = usuario["rol"] == "Docente"
-    correo_fijo = es_docente or (usuario["rol"] == "Jefatura de Carrera" and not fila.get("carrera"))
-
     nombre = str(usuario.get("nombre_funcionario", "")).strip()
     iniciales = "".join(p[0] for p in nombre.split()[:2]).upper()
     st.markdown(
@@ -2516,46 +2513,50 @@ def _contenido_mi_cuenta():
         f'<div><b>{esc(nombre)}</b><small>{esc(usuario["rol"])}</small></div></div>',
         unsafe_allow_html=True,
     )
-    with st.form("form_mi_cuenta", border=False):
-        correo = st.text_input("Correo institucional", value=correo_actual, disabled=correo_fijo, key="cta_correo")
-        if correo_fijo:
-            st.caption("El correo de tu cuenta docente lo administra Secretaría." if es_docente else "El correo de Jefatura se podrá editar cuando se ejecute migracion_mi_cuenta.sql en Supabase.")
-        actual = st.text_input("Contraseña actual", type="password", key="cta_actual")
-        nueva = st.text_input("Nueva contraseña", type="password", key="cta_nueva",
-                              placeholder="Déjala vacía para no cambiarla")
-        repetida = st.text_input("Repite la nueva contraseña", type="password", key="cta_repetida")
-        c1, c2 = st.columns(2, gap="small")
-        guardar = c1.form_submit_button("Guardar cambios", type="primary", use_container_width=True)
-        cancelar = c2.form_submit_button("Cancelar", use_container_width=True)
+    # El correo es la llave de acceso: aquí solo se muestra
+    st.text_input("Correo institucional", value=correo_actual, disabled=True, key="cta_correo")
 
-    if cancelar:
-        st.rerun()
+    if usuario.get("via_google"):
+        st.caption("Ingresaste con Google. La contraseña se administra en tu cuenta Google.")
+        return
+
+    if not st.toggle("Cambiar contraseña", key="cta_cambiar"):
+        return
+
+    with st.form("form_mi_cuenta", border=False):
+        actual = st.text_input("Contraseña actual", type="password",
+                               key="cta_actual", autocomplete="current-password")
+        nueva = st.text_input("Nueva contraseña", type="password",
+                              key="cta_nueva", autocomplete="new-password")
+        repetida = st.text_input("Repite la nueva contraseña", type="password",
+                                 key="cta_repetida", autocomplete="new-password")
+        guardar = st.form_submit_button("Guardar contraseña", type="primary",
+                                        use_container_width=True)
     if not guardar:
         return
 
-    correo = correo_actual if correo_fijo else correo.strip().lower()
     error = None
-    if not validar_email(correo):
-        error = "Ingresa un correo válido."
-    elif not actual:
-        error = "Ingresa tu contraseña actual para confirmar los cambios."
-    elif nueva and len(nueva) < 8:
+    if not actual:
+        error = "Ingresa tu contraseña actual."
+    elif len(nueva) < 8:
         error = "La nueva contraseña debe tener al menos 8 caracteres."
-    elif nueva and len(nueva.encode("utf-8")) > 72:
+    elif len(nueva.encode("utf-8")) > 72:
         error = "La nueva contraseña es demasiado larga (máximo 72 caracteres)."
     elif nueva != repetida:
         error = "Las contraseñas nuevas no coinciden."
-    elif correo == correo_actual and not nueva:
-        error = "No hay cambios que guardar."
 
     if not error:
-        ok, mensaje = actualizar_cuenta(usuario, correo, actual, nueva)
+        espera = minutos_bloqueado(correo_actual)
+        if espera:
+            error = f"Demasiados intentos fallidos. Espera {espera} min."
+    if not error:
+        ok, mensaje = actualizar_cuenta(usuario, correo_actual, actual, nueva)
         if ok:
-            st.session_state.usuario["email"] = correo
-            if fila.get("carrera"):
-                st.session_state.usuario["carrera"] = fila["carrera"]
+            _intentos_fallidos().pop(correo_actual, None)
             st.session_state["msg_cuenta"] = mensaje
             st.rerun()
+        if mensaje == "La contraseña actual no es correcta.":
+            registrar_fallo(correo_actual)
         error = mensaje
     st.markdown(f'<div class="ucn-strip-err">{esc(error)}</div>', unsafe_allow_html=True)
 
@@ -2944,6 +2945,7 @@ def _login_google_autorizado(correo_g: str):
             "nombre_funcionario": doc["nombre_docente"],
             "rol": "Docente",
             "email": correo_g,
+            "via_google": True,
         }
         st.session_state.doc_curso_activo = "TODOS"
         st.session_state.pagina = "Portal Docente"
@@ -2973,6 +2975,7 @@ def _login_google_autorizado(correo_g: str):
                 st.markdown('<div class="ucn-strip-err">Tu cuenta de Jefatura no tiene una carrera asignada.</div>', unsafe_allow_html=True)
                 return
             sesion["carrera"] = carrera
+        sesion["via_google"] = True
         st.session_state.usuario = sesion
         st.session_state.pagina = "Inicio"
         st.rerun()
