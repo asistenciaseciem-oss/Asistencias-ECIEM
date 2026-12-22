@@ -2130,9 +2130,46 @@ def fecha_subida_txt(valor) -> str:
     except Exception:
         return str(valor)[:10]
 
-def celda_respaldos_html(lista: list, urls: dict, max_items=3) -> str:
+TIPO_FISICO = "Justificante físico"
+POR_PAGINA = 25
+
+
+def solicitudes_fisicas(df: pd.DataFrame) -> set:
+    if df.empty:
+        return set()
+    return {int(n) for n in df.loc[df["tipo_documento"] == TIPO_FISICO, "numero_solicitud"]}
+
+
+def _ir_a_pagina(clave: str, n: int):
+    st.session_state[clave] = n
+
+
+def rango_pagina(total: int, clave: str) -> slice:
+    paginas = max(1, -(-total // POR_PAGINA))
+    actual = min(max(1, st.session_state.get(clave, 1)), paginas)
+    st.session_state[clave] = actual
+    return slice((actual - 1) * POR_PAGINA, actual * POR_PAGINA)
+
+
+def botones_paginas(total: int, clave: str):
+    paginas = -(-total // POR_PAGINA)
+    if paginas <= 1:
+        return
+    actual = st.session_state.get(clave, 1)
+    # Primera, última y las vecinas de la actual
+    visibles = sorted({1, paginas, *range(max(1, actual - 2), min(paginas, actual + 2) + 1)})
+    for col, n in zip(st.columns([1] * len(visibles) + [max(1, 12 - len(visibles))], gap="small"), visibles):
+        col.button(str(n), key=f"{clave}_{n}", type="primary" if n == actual else "secondary",
+                   use_container_width=True, on_click=_ir_a_pagina, args=(clave, n))
+    desde = (actual - 1) * POR_PAGINA + 1
+    st.caption(f"Solicitudes {desde} a {min(actual * POR_PAGINA, total)} de {total}")
+
+
+def celda_respaldos_html(lista: list, urls: dict, max_items=3, fisico: bool = False) -> str:
     """Celda de tabla con enlaces a los antecedentes de una solicitud (max_items=None: todos)."""
     if not lista:
+        if fisico:
+            return "<span style='color:#003A70;font-size:12.5px;font-weight:600;'>Justificante físico</span>"
         return "<span style='color:#94A3B8;font-size:12.5px;'>Sin antecedentes</span>"
     if max_items is None:
         max_items = len(lista)
@@ -3112,6 +3149,10 @@ def render_inicio():
         .sort_values("numero_solicitud", ascending=False)
     )
 
+    total_lista = len(resumen)
+    resumen = resumen.iloc[rango_pagina(total_lista, "pag_inicio")]
+    fisicas = solicitudes_fisicas(df)
+
     respaldos_map = cargar_respaldos_por_solicitud(df)
     urls_resp = urls_respaldos(
         [x["ruta_archivo"] for n in resumen["numero_solicitud"] for x in respaldos_map.get(int(n), [])]
@@ -3119,7 +3160,8 @@ def render_inicio():
     filas_html = []
     for _, r in resumen.iterrows():
         fecha_txt = r["Entrega"].strftime("%d/%m/%Y") if r["Entrega"] else ""
-        celda_resp = celda_respaldos_html(respaldos_map.get(int(r["numero_solicitud"]), []), urls_resp)
+        celda_resp = celda_respaldos_html(respaldos_map.get(int(r["numero_solicitud"]), []), urls_resp,
+                                          fisico=int(r["numero_solicitud"]) in fisicas)
         filas_html.append(
             f"<tr>"
             f"<td><span class='ucn-sol-id'>#{esc(r['numero_solicitud'])}</span></td>"
@@ -3148,6 +3190,7 @@ def render_inicio():
         """,
         unsafe_allow_html=True,
     )
+    botones_paginas(total_lista, "pag_inicio")
 
 # ==============================================================================
 # PANTALLA 03: REGISTRAR SOLICITUD (ANTI-DUPLICADOS + AUTO-VÍNCULO DOCENTE)
@@ -3827,6 +3870,8 @@ def render_editor_solicitud(numero: int, df: pd.DataFrame, respaldos_map: dict, 
         # ---- ANTECEDENTES ----
         st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
         st.markdown(f"**Antecedentes ({len(lista_resp)})**")
+        if not lista_resp and int(numero) in solicitudes_fisicas(df):
+            st.info("El justificante está en físico. Cuando lo escanees, súbelo aquí.")
         if not st.session_state.get("tabla_respaldos_ok", True):
             st.warning(AVISO_TABLA_RESPALDOS)
         if not lista_resp:
@@ -4001,6 +4046,12 @@ def render_consultar_revisar():
                     st.rerun()
             return
 
+        numeros = sorted({int(n) for n in df_fil["numero_solicitud"]}, reverse=True)
+        clave_pag = f"pag_cons_{rut_q.strip()}_{est_q}"
+        visibles = numeros[rango_pagina(len(numeros), clave_pag)]
+        df_fil = df_fil[df_fil["numero_solicitud"].isin(visibles)]
+        fisicas = solicitudes_fisicas(df)
+
         urls_tabla = urls_respaldos(
             [x["ruta_archivo"] for n in df_fil["numero_solicitud"].unique() for x in respaldos_map.get(int(n), [])]
         )
@@ -4032,10 +4083,13 @@ def render_consultar_revisar():
                 _celda_grid(cols[5], "Inasistencia", esc(rango))
                 _celda_grid(cols[6], "Estado", badge_estado_html(r["estado"]))
                 _celda_grid(cols[7], "Antecedentes",
-                            celda_respaldos_html(respaldos_map.get(num, []), urls_tabla, max_items=None))
+                            celda_respaldos_html(respaldos_map.get(num, []), urls_tabla, max_items=None,
+                                                 fisico=num in fisicas))
                 if cols[8].button("Editar", key=f"editar_fila_{int(r['id_hecho'])}",
                                   type="secondary", use_container_width=True):
                     abrir = num
+
+        botones_paginas(len(numeros), clave_pag)
 
         if abrir is not None:
             if dialogo_editar_solicitud:
@@ -4105,6 +4159,11 @@ def render_consultar_revisar():
             .sort_values("numero_solicitud", ascending=False)
         )
 
+        total_rev = len(resumen_sol)
+        clave_rev = f"pag_rev_{rut_q.strip()}_{est_q}"
+        resumen_sol = resumen_sol.iloc[rango_pagina(total_rev, clave_rev)]
+        fisicas = solicitudes_fisicas(df)
+
         opciones_sol = resumen_sol["numero_solicitud"].tolist()
         sol_sel = st.selectbox(
             "Solicitud a revisar",
@@ -4122,7 +4181,7 @@ def render_consultar_revisar():
                 f"<td><span class='ucn-sol-id'>#{esc(r['numero_solicitud'])}</span></td>"
                 f"<td><strong>{esc(r['Estudiante'])}</strong></td>"
                 f"<td>{esc(f_ent)}</td>"
-                f"<td>{n_ant}</td>"
+                f"<td>{n_ant if n_ant or int(r['numero_solicitud']) not in fisicas else 'Físico'}</td>"
                 f"<td>{badge_estado_html(r['Estado'])}</td>"
                 f"</tr>"
             )
@@ -4140,6 +4199,7 @@ def render_consultar_revisar():
             """,
             unsafe_allow_html=True,
         )
+        botones_paginas(total_rev, clave_rev)
 
     with col_der:
         filas_sol = df[df["numero_solicitud"] == sol_sel]
@@ -4184,7 +4244,8 @@ def render_consultar_revisar():
             if not st.session_state.get("tabla_respaldos_ok", True):
                 st.warning(AVISO_TABLA_RESPALDOS)
             if not lista_resp:
-                st.caption("Esta solicitud no tiene antecedentes adjuntos.")
+                st.caption("Justificante físico: revísalo en Secretaría." if int(sol_sel) in solicitudes_fisicas(df)
+                           else "Esta solicitud no tiene antecedentes adjuntos.")
             for r_resp in lista_resp:
                 detalle = " · ".join(
                     x for x in [
@@ -4907,6 +4968,8 @@ def render_cargar_planilla():
             unsafe_allow_html=True,
         )
         render_aviso_correo()
+        for e in res.get("errores_adjuntos", []):
+            st.markdown(f'<div class="ucn-strip-err">{esc(e)}</div>', unsafe_allow_html=True)
         if res.get("docentes_nuevos"):
             st.markdown(
                 f'<div class="ucn-strip-info">Se crearon {len(res["docentes_nuevos"])} cuenta(s) docente sin datos de acceso: '
@@ -5216,33 +5279,53 @@ def render_cargar_planilla():
                 }
             )
 
-    filas_html = "".join(
-        f"<tr><td>{esc(f[0])}</td><td>{esc(f[1])}</td><td><strong>{esc(f[2])}</strong></td>"
-        f"<td>{esc(f[3])}</td><td>{esc(f[4])}</td><td><strong>{esc(f[5])}</strong></td><td>{esc(f[6])}</td>"
-        f"<td>{esc(f[7])}</td><td>{esc(f[8])}</td><td>{badge_validacion_html(f[9])}</td></tr>"
-        for f in vista_previa
-    )
+    st.markdown(f'<div class="ucn-section-title">Vista previa: {esc(archivo.name)}</div>', unsafe_allow_html=True)
+    st.caption("Justificante: apagado = físico; encendido = subes el archivo. Vale para toda la solicitud "
+               "(mismo estudiante y fecha de entrega).")
+    # La tabla se arma con columnas de Streamlit para poder poner un switch en cada solicitud
+    st.markdown("""<style>
+.st-key-vista_previa { overflow-x:auto; font-size:13px; }
+.st-key-vista_previa [data-testid="stHorizontalBlock"] { min-width:1150px; flex-wrap:nowrap !important; }
+.st-key-vista_previa [data-testid="stColumn"] { min-width:0 !important; overflow-wrap:anywhere; }
+</style>""", unsafe_allow_html=True)
 
-    st.markdown(
-        f"""
-        <div class="ucn-section-title">Vista previa: {esc(archivo.name)}</div>
-        <div class="ucn-table-wrap">
-            <table class="ucn-table">
-                <thead>
-                    <tr>
-                        <th>Fila</th><th>RUT</th><th>Nombre</th><th>Correo</th><th>Asignatura</th>
-                        <th>Paralelo</th><th>Docente</th><th>Inicio</th><th>Término</th><th>Validación</th>
-                    </tr>
-                </thead>
-                <tbody>{filas_html}</tbody>
-            </table>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    anchos = [0.45, 1.05, 1.4, 1.7, 1.3, 0.75, 1.1, 0.95, 0.95, 1.1, 1.15]
+    titulos = ["Fila", "RUT", "Nombre", "Correo", "Asignatura", "Paralelo", "Docente",
+               "Inicio", "Término", "Validación", "Justificante"]
+    justificantes, problemas, primeras = {}, [], {}
+    validas = iter(filas_validas)  # mismo orden que las filas «Válida» de la vista previa
+    with st.container(border=True, key="vista_previa"):
+        for col, titulo in zip(st.columns(anchos, gap="small"), titulos):
+            col.markdown(f"**{titulo}**")
+        for f in vista_previa:
+            item = next(validas) if f[9] == "Válida" else None
+            cols = st.columns(anchos, gap="small", vertical_alignment="center")
+            for col, valor in zip(cols[:9], f[:9]):
+                col.markdown(f"<span>{esc(valor)}</span>", unsafe_allow_html=True)
+            cols[9].markdown(badge_validacion_html(f[9]), unsafe_allow_html=True)
+            if item is None or es_auto:
+                cols[10].markdown("—")
+                continue
+            clave = (item["rut_estudiante"], item["fecha_entrega"].isoformat())
+            if clave in primeras:  # otra asignatura de una solicitud ya listada
+                cols[10].caption(f"Igual que fila {primeras[clave]}")
+                continue
+            primeras[clave] = f[0]
+            k = f"just_{clave[0]}_{clave[1]}"
+            encendido = st.session_state.get(k, False)
+            if cols[10].toggle("Archivo" if encendido else "Físico", key=k):
+                archivos = st.file_uploader(f"Justificante de {f[2]} (fila {f[0]}, PDF o imagen)",
+                                            type=list(TIPOS_RESPALDO), accept_multiple_files=True,
+                                            key=f"{k}_up") or []
+                problemas += validar_archivos_respaldo(archivos)
+                if not archivos:
+                    problemas.append(f"Fila {f[0]}: sube el archivo o deja el switch en físico.")
+                justificantes[clave] = archivos
 
     n_val = len(filas_validas)
     n_err = len(vista_previa) - n_val
+    for p in problemas:
+        st.markdown(f'<div class="ucn-strip-err">{esc(p)}</div>', unsafe_allow_html=True)
     b1, b2, _ = st.columns([2.6, 1.5, 5.9], gap="small")
 
     if es_auto and n_val == 0:
@@ -5252,7 +5335,8 @@ def render_cargar_planilla():
             unsafe_allow_html=True,
         )
         st.session_state["gs_fuente"] = None  # nada que confirmar: no bloquear la próxima carga automática
-    boton_cargar = n_val > 0 and b1.button(f"Cargar {n_val} fila(s) válida(s)", type="primary", use_container_width=True)
+    boton_cargar = n_val > 0 and b1.button(f"Cargar {n_val} fila(s) válida(s)", type="primary",
+                                           use_container_width=True, disabled=bool(problemas))
     if boton_cargar or (es_auto and n_val > 0):
         mapa_sol = {}
         registros_insert = []
@@ -5308,8 +5392,9 @@ def render_cargar_planilla():
                     "periodo": periodo_sel,
                     "id_funcionario": id_func,
                     "dias_tramitacion": None,
-                    "cantidad_documentos_adjuntos": 0,  # los antecedentes se añaden después
-                    "tipo_documento": "Carga masiva",
+                    "cantidad_documentos_adjuntos": len(justificantes.get(clave_g, [])),
+                    "tipo_documento": ("Carga masiva" if es_auto else
+                                       "Justificante escaneado" if clave_g in justificantes else TIPO_FISICO),
                     "nombre_archivo": archivo.name,
                     "observacion_revision": (
                         "Importado desde planilla. Pendiente de resolución de la Jefatura."
@@ -5324,6 +5409,14 @@ def render_cargar_planilla():
             st.markdown(f'<div class="ucn-strip-err">No se cargó la planilla: {esc(mensaje_error_bd(exc))}</div>',
                         unsafe_allow_html=True)
             return
+
+        errores_adjuntos = []
+        for clave, archivos in justificantes.items():
+            num = mapa_sol[clave]
+            guardados, errs = guardar_respaldos(num, archivos, "Justificante escaneado", id_func)
+            errores_adjuntos += [f"Solicitud #{num}: {e}" for e in errs]
+            if len(guardados) != len(archivos):
+                actualizar_conteo_respaldos(num, len(guardados))
 
         conteo_carreras = {}
         for item in filas_validas:
@@ -5346,6 +5439,7 @@ def render_cargar_planilla():
             st.session_state["gs_fuente"] = None
         st.session_state.ultima_carga_confirmada = {
             "auto": es_auto,
+            "errores_adjuntos": errores_adjuntos,
             "archivo": archivo.name,
             "periodo": periodo_sel,
             "validas": n_val,
