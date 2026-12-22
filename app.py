@@ -2889,7 +2889,7 @@ def render_portal_docente():
     render_banner(
         f"Mis Cursos · {user['nombre_funcionario']}",
         "Visualiza directamente las inasistencias aceptadas de tus asignaturas y paralelos asignados en cada período.",
-        tag="Portal Docente · Solo lectura",
+        tag="Portal Docente",
     )
 
     df_all = cargar_hechos_detallados()
