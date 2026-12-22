@@ -1033,6 +1033,20 @@ div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) {
 div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row):hover {
     background: #F8FAFC;
 }
+/* Mismo diseño para todas las tablas (igual que la tabla con botones) */
+@media (min-width: 769px) {
+html body .ucn-table-wrap { background: #FFFFFF; border: 1px solid #DCE3EE !important; border-radius: 18px;
+    padding: 16px; box-shadow: 0 8px 24px rgba(0,45,114,.08); }
+html body table.ucn-table { border: none !important; margin: 0 !important; font-size: 13px; }
+html body table.ucn-table tr { border: none !important; background: transparent; }
+html body table.ucn-table th { background: #F8FAFC; font-size: 11.5px; padding: 14px 12px;
+    border-bottom: 1px solid #DCE3EE !important; }
+html body table.ucn-table th:first-child { border-radius: 10px 0 0 0; }
+html body table.ucn-table th:last-child { border-radius: 0 10px 0 0; }
+html body table.ucn-table td { padding: 16px 12px; border-top: none !important; border-bottom: 1px solid #DCE3EE !important; }
+html body table.ucn-table tbody tr:last-child td { border-bottom: none !important; }
+html body table.ucn-table tbody tr:hover { background: #EEF4FC; }
+}
 /* Ajustes de la tabla: alineación, separadores y borde suave */
 html body div[data-testid="stHorizontalBlock"]:has(.ucn-grid-row) {
     border-bottom: 1px solid #DCE3EE; padding: 12px 8px; align-items: center !important;
