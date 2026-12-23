@@ -320,6 +320,21 @@ def periodo_vigente_actual() -> str:
     sem = 1 if hoy.month <= 7 else 2
     return f"{hoy.year}-{sem}"
 
+def fin_periodo(periodo):
+    """Último día del período «AAAA-1» (31 de julio) o «AAAA-2» (31 de diciembre)."""
+    m = re.match(r"^(\d{4})-([12])$", str(periodo or "").strip())
+    if not m:
+        return None
+    return date(int(m.group(1)), 7, 31) if m.group(2) == "1" else date(int(m.group(1)), 12, 31)
+
+def periodo_terminado(periodo) -> bool:
+    fin = fin_periodo(periodo)
+    return fin is not None and hoy_chile() > fin
+
+def aviso_periodo_terminado(periodo) -> str:
+    return (f"El período {periodo} terminó el {fin_periodo(periodo).strftime('%d/%m/%Y')}: "
+            "ya no admite solicitudes nuevas.")
+
 def obtener_periodos_dinamicos(df_hechos: pd.DataFrame = None, ofertas: list = None) -> list:
     hoy = hoy_chile()
     vigente = periodo_vigente_actual()
@@ -1484,6 +1499,8 @@ def validar_email(correo: str) -> bool:
 def mensaje_error_bd(exc: Exception) -> str:
     """Traduce los errores más comunes de Supabase a un mensaje entendible."""
     txt = str(exc).lower()
+    if "sin_inasistencias_cruzadas" in txt:
+        return "Ya existe una solicitud activa de ese estudiante para la misma asignatura en esas fechas."
     if "uq_solicitud_asignatura_paralelo" in txt or "numero_solicitud" in txt and "duplicate" in txt:
         return ("Una misma solicitud no puede tener dos veces la misma asignatura con el mismo paralelo. "
                 "Si son días distintos, amplía el rango de fechas o regístralo en otra solicitud.")
@@ -1725,19 +1742,28 @@ def verificar_duplicado_o_cruce(
     paralelo: str,
     f_ini: date,
     f_ter: date,
+    f_entrega: date = None,
 ):
+    """Mensaje si la inasistencia ya está registrada (mismo estudiante y asignatura) o None.
+
+    Cruce de fechas con una solicitud «En proceso» o «Aceptado»: siempre es duplicado.
+    Una «Rechazado» solo cuenta si coinciden las fechas y el día de entrega (la misma fila
+    vuelta a cargar); presentarla de nuevo otro día sí está permitido."""
     if df_existente.empty:
         return None
 
-    activos = df_existente[
-        (df_existente["rut_bd"] == rut_bd)
+    misma = df_existente[
+        (df_existente["rut_bd"].map(normalizar_rut) == normalizar_rut(rut_bd))
         & (df_existente["id_asignatura"] == int(id_asignatura))
-        & (df_existente["estado"].isin(["En proceso", "Aceptado"]))
     ]
-    for _, ex in activos.iterrows():
+    for _, ex in misma.iterrows():
         ex_ini = ex["fecha_inicio_ausencia"]
         ex_ter = ex["fecha_termino_ausencia"]
-        if f_ini <= ex_ter and f_ter >= ex_ini:
+        if ex["estado"] == "Rechazado":
+            if f_entrega is not None and (f_ini, f_ter, f_entrega) == (ex_ini, ex_ter, ex.get("fecha_ingreso")):
+                return (f"Esta misma inasistencia, entregada el {f_entrega.strftime('%d/%m/%Y')}, ya se ingresó "
+                        f"y fue rechazada (Solicitud #{ex['numero_solicitud']}).")
+        elif f_ini <= ex_ter and f_ter >= ex_ini:
             tipo = "duplicado exacto" if (f_ini == ex_ini and f_ter == ex_ter) else "cruce de fechas"
             return (
                 f"Se detectó un {tipo} con la Solicitud #{ex['numero_solicitud']} "
@@ -1745,6 +1771,76 @@ def verificar_duplicado_o_cruce(
                 f"{formatear_rango_inasistencia(ex_ini, ex_ter)})."
             )
     return None
+
+MOTIVO_CIERRE = "Rechazada automáticamente: el período {periodo} terminó sin que la solicitud fuera resuelta."
+AVISAR_CIERRE_POR_CORREO = False  # True: además avisa a cada estudiante rechazado por cierre de período
+# La carga de planilla deja todo «En proceso»; lo que la Jefatura ya aceptó allí no cuenta como «sin revisar».
+NOTA_ACEPTADA_EN_PLANILLA = "La planilla indicaba: Aceptado."
+
+def rechazar_pendientes_vencidas() -> int:
+    """Rechaza las solicitudes «En proceso» de períodos ya terminados. Devuelve cuántas fueron."""
+    filas = _todas(lambda: (
+        supabase.table("hechos_justificacion")
+        .select("id_hecho, numero_solicitud, periodo, id_fecha_ingreso, observacion_revision, "
+                "dim_estudiante(nombre_estudiante, nombre_carrera, email)")
+        .eq("estado", "En proceso")
+        .order("id_hecho")
+    ))
+    vencidas = [f for f in filas if periodo_terminado(f.get("periodo"))
+                and NOTA_ACEPTADA_EN_PLANILLA not in str(f.get("observacion_revision") or "")]
+    if not vencidas:
+        return 0
+
+    hoy = hoy_chile()
+    id_fecha_res = asegurar_fecha_en_dim_tiempo(hoy)
+    grupos = {}  # mismo período y día de ingreso: comparten motivo y días de tramitación
+    for f in vencidas:
+        grupos.setdefault((f["periodo"], f.get("id_fecha_ingreso")), []).append(f["id_hecho"])
+
+    for (periodo, id_ingreso), ids in grupos.items():
+        try:
+            dias = max(0, (hoy - datetime.strptime(str(id_ingreso), "%Y%m%d").date()).days)
+        except ValueError:
+            dias = 0
+        for i in range(0, len(ids), 100):
+            (supabase.table("hechos_justificacion")
+             .update({"estado": "Rechazado", "id_fecha_resolucion": id_fecha_res, "dias_tramitacion": dias,
+                      "observacion_revision": MOTIVO_CIERRE.format(periodo=periodo)})
+             .in_("id_hecho", ids[i:i + 100])
+             .eq("estado", "En proceso")  # no pisa una decisión tomada en este mismo instante
+             .execute())
+
+    solicitudes = {f["numero_solicitud"]: f for f in vencidas}
+    if AVISAR_CIERRE_POR_CORREO:
+        for numero, f in solicitudes.items():
+            est = f.get("dim_estudiante") or {}
+            enviar_notificacion_estudiante(
+                est.get("email", ""),
+                f"Solicitud #{numero} · Rechazada · {est.get('nombre_carrera', '')}",
+                [f"Estudiante: {est.get('nombre_estudiante', '')}", f"Solicitud #{numero}", "Estado: Rechazada ✗",
+                 f"Período: {f['periodo']}", f"Motivo: {MOTIVO_CIERRE.format(periodo=f['periodo'])}"],
+            )
+    return len(solicitudes)
+
+@st.cache_resource
+def _control_cierre() -> dict:
+    return {}
+
+def cerrar_periodos_vencidos():
+    """Aplica el cierre de período cuando alguien usa la app (como máximo una vez por hora)."""
+    control, ahora = _control_cierre(), time.time()
+    if ahora - control.get("ultimo", 0) < 3600:
+        return
+    control["ultimo"] = ahora
+    try:
+        cantidad = rechazar_pendientes_vencidas()
+    except Exception as exc:
+        control["ultimo"] = ahora - 3300  # reintenta en 5 minutos
+        if st.session_state.usuario["rol"] != "Docente":
+            st.toast(f"No se pudo cerrar el período anterior. {mensaje_error_bd(exc)}")
+        return
+    if cantidad and st.session_state.usuario["rol"] != "Docente":
+        st.toast(f"Se rechazaron automáticamente {cantidad} solicitud(es) sin resolver de períodos terminados.")
 
 def parsear_fecha_flexible(valor):
     """Fecha de Excel, número de serie o texto (dd/mm/aaaa, aaaa-mm-dd, ...) -> date. Ver py."""
@@ -3882,11 +3978,15 @@ def render_registrar_solicitud():
                 st.markdown('<div class="ucn-strip-err">Corrige las fechas antes de agregar el detalle.</div>', unsafe_allow_html=True)
             elif not par_limpio:
                 st.markdown('<div class="ucn-strip-err">Escribe el paralelo antes de agregar (Ej.: A, B, 1).</div>', unsafe_allow_html=True)
+            elif periodo_terminado(periodo_sel):
+                st.markdown(f'<div class="ucn-strip-err">{esc(aviso_periodo_terminado(periodo_sel))}</div>', unsafe_allow_html=True)
             elif error_periodo(periodo_sel, f_inicio, f_termino):
                 st.markdown(f'<div class="ucn-strip-err">{esc(error_periodo(periodo_sel, f_inicio, f_termino))}</div>', unsafe_allow_html=True)
             else:
                 cruce_local = any(
-                    d["id_asignatura"] == asig_actual_obj["id_asignatura"] and d["paralelo"] == par_limpio
+                    d["id_asignatura"] == asig_actual_obj["id_asignatura"]
+                    and (d["paralelo"] == par_limpio
+                         or (f_inicio <= d["fecha_termino"] and f_termino >= d["fecha_inicio"]))
                     for d in st.session_state.detalles_pendientes
                 )
                 msg_bd = (
@@ -3898,8 +3998,8 @@ def render_registrar_solicitud():
                 )
                 if cruce_local:
                     st.markdown(
-                        '<div class="ucn-strip-warn">Esa asignatura y paralelo ya está en la lista. Una solicitud admite cada '
-                        'asignatura/paralelo una sola vez: si son días distintos, amplía el rango de fechas o regístralo en otra solicitud.</div>',
+                        '<div class="ucn-strip-warn">Esa asignatura ya está en la lista con el mismo paralelo o con fechas que se cruzan. '
+                        'Si son días distintos, amplía el rango de fechas o regístralo en otra solicitud.</div>',
                         unsafe_allow_html=True,
                     )
                 elif msg_bd:
@@ -4050,6 +4150,8 @@ def render_registrar_solicitud():
             if not tabla_respaldos_disponible():
                 errores.append(AVISO_TABLA_RESPALDOS)
 
+        if periodo_terminado(periodo_sel):
+            errores.append(aviso_periodo_terminado(periodo_sel))
         for det in detalles_a_guardar:
             e_per = error_periodo(periodo_sel, det["fecha_inicio"], det["fecha_termino"])
             if e_per:
@@ -4064,6 +4166,7 @@ def render_registrar_solicitud():
                     det["paralelo"],
                     det["fecha_inicio"],
                     det["fecha_termino"],
+                    fecha_entrega,
                 )
                 if msg_dup:
                     errores.append(msg_dup)
@@ -4270,13 +4373,13 @@ def render_editor_solicitud(numero: int, df: pd.DataFrame, respaldos_map: dict, 
             if any(f_ent < fi for _, _, fi, _ in cambios):
                 errores.append("La fecha de entrega no puede ser anterior al inicio de la inasistencia.")
             df_otros = df[df["numero_solicitud"] != numero]
-            vistos = {}
+            vistos = []
             for r, par, fi, ft in cambios:
-                clave_cp = (int(r["id_asignatura"]), par.strip().upper())
-                if par.strip() and clave_cp in vistos:
-                    errores.append(f"{r['nombre_asignatura']} quedaría repetida con el paralelo {clave_cp[1]} en esta solicitud. "
-                                   "Usa paralelos distintos o une los rangos de fechas.")
-                vistos[clave_cp] = True
+                asig, p = int(r["id_asignatura"]), par.strip().upper()
+                if p and any(asig == a and (p == p2 or (fi <= t and ft >= i)) for a, p2, i, t in vistos):
+                    errores.append(f"{r['nombre_asignatura']} quedaría repetida en esta solicitud (mismo paralelo "
+                                   "o fechas que se cruzan). Une los rangos de fechas.")
+                vistos.append((asig, p, fi, ft))
             for r, par, fi, ft in cambios:
                 p = par.strip().upper()
                 if not p:
@@ -4839,19 +4942,26 @@ setInterval(() => {
                     motivo = ""  # el motivo de la decisión anterior no justifica la nueva
                 if accion in ("Rechazado", "En proceso") and not motivo:
                     st.markdown('<div class="ucn-strip-err">Describe el motivo de la decisión.</div>', unsafe_allow_html=True)
+                elif accion == "En proceso" and periodo_terminado(primera["periodo"]):
+                    st.markdown(f'<div class="ucn-strip-err">El período {esc(primera["periodo"])} ya terminó: la solicitud '
+                                'solo puede aceptarse o rechazarse.</div>', unsafe_allow_html=True)
                 elif accion == "Aceptado" and not lista_resp and int(sol_sel) not in solicitudes_fisicas(df):
                     st.markdown('<div class="ucn-strip-err">No se puede aceptar: la solicitud no tiene archivos adjuntos '
                                 'ni justificante físico declarado.</div>', unsafe_allow_html=True)
-                elif accion == "Aceptado" and (choques := [
+                elif accion != "Rechazado" and (choques := [
                     int(o["numero_solicitud"])
                     for _, m in df[df["numero_solicitud"] == sol_sel].iterrows()
-                    for _, o in df[(df["numero_solicitud"] != sol_sel) & (df["estado"] == "Aceptado")
+                    for _, o in df[(df["numero_solicitud"] != sol_sel)
+                                   & df["estado"].isin(["Aceptado"] if accion == "Aceptado" else
+                                                       ["Aceptado", "En proceso"] if primera["estado"] == "Rechazado" else [])
                                    & (df["rut_bd"] == m["rut_bd"]) & (df["id_asignatura"] == m["id_asignatura"])].iterrows()
                     if m["fecha_inicio_ausencia"] <= o["fecha_termino_ausencia"]
                     and m["fecha_termino_ausencia"] >= o["fecha_inicio_ausencia"]
                 ]):
-                    st.markdown(f'<div class="ucn-strip-err">No se puede aceptar: esta inasistencia ya está aceptada '
-                                f'en la Solicitud #{choques[0]}.</div>', unsafe_allow_html=True)
+                    detalle = (f"No se puede aceptar: esta inasistencia ya está aceptada en la Solicitud #{choques[0]}."
+                               if accion == "Aceptado" else
+                               f"No se puede reabrir: la Solicitud #{choques[0]} ya cubre esta inasistencia.")
+                    st.markdown(f'<div class="ucn-strip-err">{detalle}</div>', unsafe_allow_html=True)
                 else:
                     hoy = hoy_chile()
                     id_fecha_res = None
@@ -5809,6 +5919,8 @@ def render_cargar_planilla():
             errores_fila.append(error_periodo(periodo_sel, f_ini, f_ter))
 
         estado_txt = mapear_estado(row["Validación JC"])
+        if estado_txt == "En proceso" and periodo_terminado(periodo_sel):
+            errores_fila.append(f"Sin resolver y el período {periodo_sel} ya terminó")
         if estado_txt is None:
             errores_fila.append(f"Estado '{texto_celda(row['Validación JC'])}' no reconocido (usa En proceso, Aceptado o Rechazado)")
         if f_val is not None and f_entrega is not None and f_val < f_entrega:
@@ -5830,7 +5942,7 @@ def render_cargar_planilla():
                 )
             else:
                 msg_bd = verificar_duplicado_o_cruce(
-                    df_all, rut_norm, asig_obj["id_asignatura"], par_final, f_ini, f_ter
+                    df_all, rut_norm, asig_obj["id_asignatura"], par_final, f_ini, f_ter, f_entrega
                 )
                 if msg_bd:
                     es_dup = True
@@ -6929,7 +7041,7 @@ GUIA_PAGINAS = {
         ("@.ucn-table-wrap", "Paso 3: revisar y cargar", "Corrige las filas con errores. Las de la otra carrera requieren apagar «Solo mi carrera». Las cargadas quedan «En proceso»."),
     ],
     "Generar reporte": [
-        ("Desde", "Paso 1: filtros", "Elige el rango de fechas y los demás filtros que te interesen."),
+        ("Período académico", "Paso 1: filtros", "Elige el período y el estado de las solicitudes que necesitas."),
         ("Preparar reporte", "Paso 2: preparar", "La app reúne las solicitudes que cumplen tus filtros."),
         ("Descargar Excel", "Paso 3: descargar", "Guarda el archivo en tu equipo y ábrelo con Excel."),
     ],
@@ -7136,6 +7248,9 @@ def render_guia():
 # ==============================================================================
 # ENRUTADOR PRINCIPAL
 # ==============================================================================
+if st.session_state.usuario is not None:
+    cerrar_periodos_vencidos()  # antes de dibujar, para que la página ya muestre los estados finales
+
 if st.session_state.usuario is None:
     render_login()
 elif st.session_state.usuario["rol"] == "Docente":
